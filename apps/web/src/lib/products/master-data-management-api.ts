@@ -159,6 +159,7 @@ export const restoreDepartment = (id: string) =>
 
 export interface ProductCategoryRecord extends MasterDataRecord {
   department_id: string;
+  product_type: "GENERAL" | "MEDICINE" | "BOTH";
   parent_id?: string | null;
   code?: string | null;
   description?: string | null;
@@ -166,10 +167,12 @@ export interface ProductCategoryRecord extends MasterDataRecord {
 
 export interface ProductCategoryInput {
   department_id: string;
+  product_type?: "GENERAL" | "MEDICINE" | "BOTH";
   parent_id?: string | null;
   code?: string | null;
   name: string;
   description?: string | null;
+  attributes?: Array<{name:string;data_type:"TEXT"|"NUMBER"|"BOOLEAN"|"DATE";unit_label:string|null;is_required:boolean}>;
 }
 
 export interface ProductCategoryListParams extends MasterDataListParams {
@@ -228,11 +231,13 @@ export const restoreProductCategory = (id: string) =>
 
 export interface BrandRecord extends MasterDataRecord {
   description?: string | null;
+  product_type: "GENERAL" | "MEDICINE" | "BOTH";
 }
 
 export interface BrandInput {
   name: string;
   description?: string | null;
+  product_type?: "GENERAL" | "MEDICINE" | "BOTH";
 }
 
 const BRANDS = "/api/brands";

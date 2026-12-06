@@ -1,0 +1,16 @@
+import {Router} from "express";
+import {authenticate} from "../middleware/auth.middleware.js";
+import {requirePermission} from "../middleware/require-permission.js";
+import * as controller from "../controllers/inventory-serial-count.controller.js";
+const router=Router();router.use(authenticate);
+router.get("/",requirePermission("inventory.view"),controller.list);
+router.post("/",requirePermission("inventory.count.manage"),controller.create);
+router.get("/:id",requirePermission("inventory.view"),controller.get);
+router.patch("/:id/items/:itemId",requirePermission("inventory.count.manage"),controller.observe);
+router.post("/:id/start",requirePermission("inventory.count.manage"),controller.start);
+router.post("/:id/submit",requirePermission("inventory.count.manage"),controller.submit);
+router.post("/:id/cancel",requirePermission("inventory.count.manage"),controller.cancel);
+router.post("/:id/approve",requirePermission("inventory.count.approve"),controller.approve);
+router.post("/:id/reject",requirePermission("inventory.count.approve"),controller.reject);
+router.post("/:id/post",requirePermission("inventory.count.approve"),controller.post);
+export default router;

@@ -6,15 +6,25 @@ const categoryFields = {
   code: z.string().trim().max(50).nullable().optional(),
   name: z.string().trim().min(1, "Category name is required").max(120),
   description: z.string().trim().max(500).nullable().optional(),
+  product_type: z.enum(["GENERAL", "MEDICINE", "BOTH"]).default("BOTH"),
 };
 
-export const createProductCategorySchema = z.object(categoryFields);
+export const createProductCategorySchema = z.object({
+  ...categoryFields,
+  attributes: z.array(z.object({
+    name: z.string().trim().min(1).max(120),
+    data_type: z.enum(["TEXT", "NUMBER", "BOOLEAN", "DATE"]).default("TEXT"),
+    unit_label: z.string().trim().max(30).nullable().optional(),
+    is_required: z.boolean().default(false),
+  })).max(50).default([]),
+}).refine(value => new Set(value.attributes.map(a => a.name.toLowerCase())).size === value.attributes.length, "Attribute names must be unique");
 
 export const updateProductCategorySchema = z.object({
   parent_id: categoryFields.parent_id,
   code: categoryFields.code,
   name: categoryFields.name.optional(),
   description: categoryFields.description,
+  product_type: categoryFields.product_type.optional(),
 }).refine(
   (value) => Object.keys(value).length > 0,
   "At least one field must be provided"

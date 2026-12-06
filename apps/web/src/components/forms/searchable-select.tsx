@@ -17,6 +17,7 @@ interface SearchableSelectProps {
   searchPlaceholder?: string;
   disabled?: boolean;
   allowClear?: boolean;
+  onSearchChange?: (value:string) => void;
 }
 
 export default function SearchableSelect({
@@ -27,6 +28,7 @@ export default function SearchableSelect({
   searchPlaceholder = "Search...",
   disabled = false,
   allowClear = false,
+  onSearchChange,
 }: SearchableSelectProps) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -68,6 +70,7 @@ export default function SearchableSelect({
     onChange(optionValue);
     setOpen(false);
     setSearch("");
+    onSearchChange?.("");
   }
 
   return (
@@ -78,6 +81,7 @@ export default function SearchableSelect({
         onClick={() => {
           setOpen((previous) => !previous);
           setSearch("");
+          onSearchChange?.("");
         }}
         className="flex w-full items-center justify-between gap-2 rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-left text-sm text-gray-900 outline-none transition hover:border-gray-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-400"
       >
@@ -106,7 +110,7 @@ export default function SearchableSelect({
               <input
                 autoFocus
                 value={search}
-                onChange={(event) => setSearch(event.target.value)}
+                onChange={(event) => {setSearch(event.target.value);onSearchChange?.(event.target.value);}}
                 placeholder={searchPlaceholder}
                 className="w-full bg-transparent py-2.5 text-sm text-gray-900 outline-none placeholder:text-gray-400"
               />
@@ -114,7 +118,7 @@ export default function SearchableSelect({
               {search && (
                 <button
                   type="button"
-                  onClick={() => setSearch("")}
+                  onClick={() => {setSearch("");onSearchChange?.("");}}
                   className="text-gray-400 hover:text-gray-700"
                   aria-label="Clear search"
                 >
@@ -140,7 +144,7 @@ export default function SearchableSelect({
                 No matching results found.
               </p>
             ) : (
-              filteredOptions.map((option) => {
+              filteredOptions.slice(0,100).map((option) => {
                 const selected = option.value === value;
 
                 return (
@@ -172,6 +176,7 @@ export default function SearchableSelect({
             <p className="text-xs text-gray-400">
               {filteredOptions.length} result
               {filteredOptions.length === 1 ? "" : "s"}
+              {filteredOptions.length > 100 ? " — refine your search to see more" : ""}
             </p>
           </div>
         </div>

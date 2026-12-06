@@ -1,0 +1,10 @@
+import {z} from "zod";
+const uuid=z.string().uuid();
+export const createSerialCountSchema=z.object({location_id:uuid,product_variant_ids:z.array(uuid).min(1).max(500).refine(ids=>new Set(ids).size===ids.length,"Variants must be unique."),notes:z.string().trim().max(1000).nullable().optional()}).strict();
+export const serialCountIdSchema=z.object({id:uuid});
+export const serialCountItemIdSchema=z.object({id:uuid,itemId:uuid});
+export const serialCountItemSchema=z.object({observation:z.enum(["PRESENT","MISSING"]),reason:z.string().trim().max(500).nullable().optional()}).strict().refine(v=>v.observation!=="MISSING" || !!v.reason,{message:"A reason is required for a missing serial."});
+export const serialCountRejectSchema=z.object({reason:z.string().trim().min(1).max(1000)}).strict();
+export const serialCountListSchema=z.object({status:z.enum(["DRAFT","IN_PROGRESS","SUBMITTED","APPROVED","REJECTED","POSTED","CANCELLED"]).optional(),page:z.coerce.number().int().min(1).default(1),limit:z.coerce.number().int().min(1).max(100).default(20)});
+export type CreateSerialCountInput=z.infer<typeof createSerialCountSchema>;
+export type SerialCountItemInput=z.infer<typeof serialCountItemSchema>;

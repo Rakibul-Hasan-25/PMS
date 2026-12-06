@@ -3,6 +3,8 @@ import type { PoolClient } from "pg";
 import { randomBytes } from "node:crypto";
 import { pool } from "../config/database.js";
 import { withTransaction } from "../utils/with-transaction.js";
+import { updatedGeneralSku } from "../utils/sku.js";
+import { createAuditLog } from "../services/audit-log.service.js";
 
 import type {
   AddProductVariantInput,
@@ -150,6 +152,22 @@ function getDosageFormCode(dosageFormName: string): string {
   }
 
   return fallback;
+}
+
+export function medicineSkuPrefix(brand: string, strength: string, form: string): string {
+  const brandCode=toCodeSlug(brand);
+  if (!brandCode) fail("MEDICINE_BRAND_SKU_INVALID");
+  return `${brandCode}-${getMedicineStrengthCode(strength)}-${getDosageFormCode(form)}`;
+}
+
+export async function updatedMedicineSku(client: PoolClient, brand: string, strength: string, form: string, currentSku: string): Promise<string> {
+  const prefix = `${toCodeSlug(brand)}-${getMedicineStrengthCode(strength)}-${getDosageFormCode(form)}`;
+  let suffix = currentSku.match(/-(\d+)$/)?.[1];
+  if (!suffix) {
+    const result = await client.query<{value:string}>("SELECT nextval('product_variant_sku_seq')::text AS value");
+    suffix = result.rows[0]!.value.padStart(4, "0");
+  }
+  return `${prefix}-${suffix}`;
 }
 
 // ---------------------------------------------------------
@@ -346,9 +364,10 @@ async function validateProductReferences(
   client: PoolClient,
   categoryId: string,
   brandId: string | null,
+  productType?: "GENERAL" | "MEDICINE",
 ): Promise<{ brandName: string | null }> {
-  const categoryResult = await client.query<{ id: string }>(
-    `SELECT pc.id
+  const categoryResult = await client.query<{ id: string; department_name:string; product_type:string }>(
+    `SELECT pc.id, d.name AS department_name, pc.product_type
      FROM product_categories pc
      JOIN departments d ON d.id = pc.department_id
      WHERE pc.id = $1
@@ -364,12 +383,15 @@ async function validateProductReferences(
     fail("PRODUCT_CATEGORY_INVALID");
   }
 
+  if (productType === "MEDICINE" && categoryResult.rows[0]!.department_name.trim().toLowerCase() !== "pharmacy") fail("PRODUCT_DEPARTMENT_TYPE_MISMATCH");
+  if (productType && categoryResult.rows[0]!.product_type !== "BOTH" && categoryResult.rows[0]!.product_type !== productType) fail("PRODUCT_CATEGORY_TYPE_MISMATCH");
+
   if (!brandId) {
     return { brandName: null };
   }
 
-  const brandResult = await client.query<{ name: string }>(
-    `SELECT name
+  const brandResult = await client.query<{ name: string; product_type:string }>(
+    `SELECT name, product_type
      FROM brands
      WHERE id = $1
        AND is_active = TRUE
@@ -383,6 +405,7 @@ async function validateProductReferences(
   if (!brand) {
     fail("PRODUCT_BRAND_INVALID");
   }
+  if (productType && brand.product_type !== "BOTH" && brand.product_type !== productType) fail("PRODUCT_BRAND_TYPE_MISMATCH");
 
   return { brandName: brand.name };
 }
@@ -963,11 +986,15 @@ async function getProductDetailsWithClient(
 export async function createProduct(
   input: CreateProductInput,
 ): Promise<string> {
-  return withTransaction(async (client) => {
+  return withTransaction(client => createProductInTransaction(client, input));
+}
+
+export async function createProductInTransaction(client: PoolClient, input: CreateProductInput): Promise<string> {
     const references = await validateProductReferences(
       client,
       input.product.category_id,
       input.product.brand_id ?? null,
+      input.productType,
     );
 
     if (
@@ -1010,7 +1037,6 @@ export async function createProduct(
     );
 
     return productId;
-  });
 }
 
 // ---------------------------------------------------------
@@ -1239,14 +1265,25 @@ export async function updateProduct(
   id: string,
   input: UpdateProductInput,
 ): Promise<ProductDetails | null> {
-  await withTransaction(async (client) => {
+  await withTransaction((client) => updateProductInTransaction(client, id, input));
+  return findProductById(id);
+}
+
+// The caller owns the transaction so a future combined editor can include
+// product, unit, and attribute updates in the same commit or rollback.
+export async function updateProductInTransaction(
+  client: PoolClient,
+  id: string,
+  input: UpdateProductInput,
+): Promise<void> {
     const currentResult = await client.query<{
       id: string;
+      name: string;
       category_id: string;
       brand_id: string | null;
       is_medicine: boolean;
     }>(
-      `SELECT p.id,
+      `SELECT p.id, p.name,
               p.category_id,
               p.brand_id,
               EXISTS (
@@ -1308,6 +1345,11 @@ export async function updateProduct(
       fail("MEDICINE_BRAND_REQUIRED");
     }
 
+    const productType = current.is_medicine ? "MEDICINE" : "GENERAL";
+    if (categoryId !== current.category_id || brandId !== current.brand_id) {
+      await validateProductReferences(client, categoryId, brandId, productType);
+    }
+
     // Validate a changed category.
     if (categoryId !== current.category_id) {
       await validateProductReferences(client, categoryId, null);
@@ -1361,6 +1403,19 @@ export async function updateProduct(
       ],
     );
 
+    if (!current.is_medicine && input.name && input.name !== current.name) {
+      const variants = await client.query<{id:string;variant_name:string;sku_code:string}>(
+        "SELECT id, variant_name, sku_code FROM product_variants WHERE product_id=$1 ORDER BY id FOR UPDATE", [id],
+      );
+      for (const variant of variants.rows) {
+        const sku = await updatedGeneralSku(client, input.name, variant.variant_name, variant.sku_code);
+        if (sku !== variant.sku_code) {
+          await client.query("UPDATE product_variants SET sku_code=$2,updated_at=NOW() WHERE id=$1", [variant.id,sku]);
+          await createAuditLog(client,{tableName:"product_variants",recordId:variant.id,action:"UPDATE",oldValues:{sku_code:variant.sku_code},newValues:{sku_code:sku,reason:"Product name changed"}});
+        }
+      }
+    }
+
     // Keep medicine brand_name synchronized with the product brand.
     if (current.is_medicine && brandName) {
       await client.query(
@@ -1375,9 +1430,6 @@ export async function updateProduct(
         [id, brandName],
       );
     }
-  });
-
-  return findProductById(id);
 }
 
 // ---------------------------------------------------------

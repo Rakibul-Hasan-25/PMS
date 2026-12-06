@@ -34,6 +34,7 @@ export interface DepartmentOption extends MasterOption {
 
 export interface ProductCategoryOption extends MasterOption {
   department_id: string;
+  product_type: "GENERAL" | "MEDICINE" | "BOTH";
   parent_id: string | null;
   code: string | null;
   description?: string | null;
@@ -41,6 +42,7 @@ export interface ProductCategoryOption extends MasterOption {
 
 export interface BrandOption extends MasterOption {
   description?: string | null;
+  product_type: "GENERAL" | "MEDICINE" | "BOTH";
 }
 
 export interface UnitOption {
@@ -102,8 +104,17 @@ function buildQuery(
 
 async function getList<T>(endpoint: string): Promise<T[]> {
   const response = await apiRequest<ListResponse<T>>(endpoint);
-
-  return response.data;
+  if (response.pagination.totalPages <= 1) return response.data;
+  const url = new URL(endpoint, "http://localhost");
+  const records=[...response.data];
+  for(let first=2;first<=response.pagination.totalPages;first+=8){
+    const pages=await Promise.all(Array.from({length:Math.min(8,response.pagination.totalPages-first+1)},(_,index)=>{
+      const query=new URLSearchParams(url.search);query.set("page",String(first+index));
+      return apiRequest<ListResponse<T>>(`${url.pathname}?${query.toString()}`);
+    }));
+    records.push(...pages.flatMap(page=>page.data));
+  }
+  return records;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -140,13 +151,17 @@ export async function getProductCategories(
 }
 
 export async function getBrands(): Promise<BrandOption[]> {
-  return getList<BrandOption>(
+  return (await apiRequest<ListResponse<BrandOption>>(
     `/api/brands?${buildQuery({
       status: "active",
       page: 1,
       limit: 100,
     })}`,
-  );
+  )).data;
+}
+
+export async function searchBrands(search:string, productType:"GENERAL"|"MEDICINE"):Promise<BrandOption[]> {
+  return (await apiRequest<ListResponse<BrandOption>>(`/api/brands?${buildQuery({search,product_type:productType,status:"active",page:1,limit:100})}`)).data;
 }
 
 export async function getUnits(): Promise<UnitOption[]> {

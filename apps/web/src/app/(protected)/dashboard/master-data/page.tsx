@@ -2,6 +2,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useMemo } from "react";
+import CategoryAttributeManager from "@/components/forms/category-attribute-manager";
 import {
   Archive,
   Building2,
@@ -225,6 +226,11 @@ const sections: SectionDefinition[] = [
         placeholder: "Optional category code",
       },
       { name: "name", label: "Category Name", required: true },
+      { name: "product_type", label: "Product Type", type: "select", required: true, options: [
+        {value:"GENERAL", label:"General products"},
+        {value:"MEDICINE", label:"Medicine"},
+        {value:"BOTH", label:"Medicine and general"},
+      ] },
       { name: "description", label: "Description", type: "textarea" },
     ],
   },
@@ -243,6 +249,11 @@ const sections: SectionDefinition[] = [
         required: true,
         placeholder: "e.g. Samsung",
       },
+      { name: "product_type", label: "Product Type", type: "select", required: true, options: [
+        {value:"BOTH", label:"Medicine and general"},
+        {value:"MEDICINE", label:"Medicine"},
+        {value:"GENERAL", label:"General products"},
+      ] },
       { name: "description", label: "Description", type: "textarea" },
     ],
   },
@@ -498,6 +509,8 @@ function getInitialFormValues(section: SectionDefinition): FormValues {
       values[field.name] = "TEXT";
     } else if (field.name === "scope") {
       values[field.name] = "global";
+    } else if (field.name === "product_type") {
+      values[field.name] = "BOTH";
     } else {
       values[field.name] = "";
     }
@@ -612,6 +625,7 @@ export default function MasterDataPage() {
     useState<MasterDataRecord | null>(null);
 
   const [formValues, setFormValues] = useState<FormValues>({});
+  const [categoryAttributes, setCategoryAttributes] = useState<Array<{name:string;data_type:"TEXT"|"NUMBER"|"BOOLEAN"|"DATE";unit_label:string|null;is_required:boolean}>>([]);
 
   const currentSection = useMemo(
     () => sections.find((section) => section.key === selectedKey)!,
@@ -820,6 +834,7 @@ export default function MasterDataPage() {
 
   function openCreateDialog() {
     setEditingRecord(null);
+    setCategoryAttributes([]);
     setFormValues(getInitialFormValues(currentSection));
     setError("");
     setDialogOpen(true);
@@ -912,6 +927,7 @@ export default function MasterDataPage() {
 
     try {
       const payload = preparePayload();
+      if (selectedKey === "categories" && !editingRecord) payload.attributes = categoryAttributes;
 
       if (editingRecord) {
         await currentApi.update(editingRecord.id, payload as never);
@@ -1162,6 +1178,7 @@ export default function MasterDataPage() {
                     </button>
                   );
                 })}
+
               </div>
             </div>
 
@@ -1590,6 +1607,7 @@ export default function MasterDataPage() {
             </p>
 
             <div className="flex items-center justify-end gap-2">
+              <button type="button" disabled={page <= 1 || loading} onClick={() => setPage(1)} className="rounded-lg border px-3 py-2 text-xs disabled:opacity-40">First</button>
               <button
                 type="button"
                 disabled={page <= 1 || loading}
@@ -1615,6 +1633,7 @@ export default function MasterDataPage() {
               >
                 <ChevronRight size={17} />
               </button>
+              <button type="button" disabled={page >= totalPages || loading} onClick={() => setPage(totalPages)} className="rounded-lg border px-3 py-2 text-xs disabled:opacity-40">Last</button>
             </div>
           </div>
         </section>
@@ -1837,8 +1856,13 @@ export default function MasterDataPage() {
                     </div>
                   );
                 })}
+                {selectedKey === "categories" && !editingRecord && <div className="space-y-3 rounded-xl border p-4 sm:col-span-2">
+                  <div className="flex justify-between"><span className="font-semibold">Variant attributes</span><button type="button" className="text-sm text-emerald-700" onClick={()=>setCategoryAttributes(old=>[...old,{name:"",data_type:"TEXT",unit_label:null,is_required:false}])}>+ Add attribute</button></div>
+                  <p className="text-xs text-slate-500">These fields appear for products in this category.</p>
+                  {categoryAttributes.map((attribute,i)=><div key={i} className="space-y-2 border-t pt-3"><div className="flex gap-2"><input required className="w-full rounded-lg border px-3 py-2 text-sm" placeholder="Attribute name" value={attribute.name} onChange={e=>setCategoryAttributes(old=>old.map((a,n)=>n===i?{...a,name:e.target.value}:a))}/><button type="button" className="text-sm text-red-700" onClick={()=>setCategoryAttributes(old=>old.filter((_,n)=>n!==i))}>Remove</button></div><select className="w-full rounded-lg border px-3 py-2 text-sm" value={attribute.data_type} onChange={e=>setCategoryAttributes(old=>old.map((a,n)=>n===i?{...a,data_type:e.target.value as typeof a.data_type}:a))}><option value="TEXT">Text</option><option value="NUMBER">Number</option><option value="BOOLEAN">Yes / No</option><option value="DATE">Date</option></select><input className="w-full rounded-lg border px-3 py-2 text-sm" placeholder="Unit label (optional)" value={attribute.unit_label??""} onChange={e=>setCategoryAttributes(old=>old.map((a,n)=>n===i?{...a,unit_label:e.target.value||null}:a))}/><label className="flex gap-2 text-sm"><input type="checkbox" checked={attribute.is_required} onChange={e=>setCategoryAttributes(old=>old.map((a,n)=>n===i?{...a,is_required:e.target.checked}:a))}/>Required</label></div>)}
+                </div>}
+                {selectedKey === "categories" && editingRecord && <CategoryAttributeManager key={editingRecord.id} categoryId={editingRecord.id} onChanged={() => { void loadSupportingData(); }}/>}
               </div>
-
               {/* Dialog footer */}
               <div className="flex shrink-0 flex-col-reverse gap-3 border-t border-slate-100 bg-slate-50/70 px-4 py-4 sm:flex-row sm:justify-end sm:px-6">
                 <button

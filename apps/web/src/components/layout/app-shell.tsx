@@ -9,6 +9,7 @@ import { useTheme } from "next-themes";
 import {
   Activity,
   Boxes,
+  Database,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -39,6 +40,11 @@ const navigationItems = [
     label: "Products",
     href: "/dashboard/products",
     icon: Package,
+  },
+  {
+    label: "Master Data",
+    href: "/dashboard/master-data",
+    icon: Database,
   },
   {
     label: "Inventory",

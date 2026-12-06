@@ -36,6 +36,9 @@ function translateError(error: unknown): never {
         "The selected product category is invalid or inactive.",
         400,
       ],
+      PRODUCT_DEPARTMENT_TYPE_MISMATCH: ["Medicines must use the Pharmacy department.", 400],
+      PRODUCT_CATEGORY_TYPE_MISMATCH: ["The selected category does not support this product type.", 400],
+      PRODUCT_BRAND_TYPE_MISMATCH: ["The selected brand is not available for this product type.", 400],
       PRODUCT_BRAND_INVALID: [
         "The selected brand is invalid or inactive.",
         400,

@@ -82,7 +82,8 @@ export async function listBrandsController(
       query.search,
       query.status,
       query.page,
-      query.limit
+      query.limit,
+      query.product_type
     );
 
     return res.status(200).json({

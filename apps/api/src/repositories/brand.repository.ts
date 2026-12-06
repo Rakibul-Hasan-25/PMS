@@ -12,6 +12,7 @@ const BRAND_COLUMNS = `
   id,
   name,
   description,
+  product_type,
   is_active,
   created_at,
   updated_at,
@@ -22,10 +23,10 @@ export async function createBrand(
   input: CreateBrandInput
 ): Promise<BrandRow> {
   const result = await pool.query<BrandRow>(
-    `INSERT INTO brands (name, description)
-     VALUES ($1, $2)
+    `INSERT INTO brands (name, description, product_type)
+     VALUES ($1, $2, $3)
      RETURNING ${BRAND_COLUMNS}`,
-    [input.name, input.description ?? null]
+    [input.name, input.description ?? null, input.product_type]
   );
 
   return result.rows[0]!;
@@ -35,7 +36,8 @@ export async function listBrands(
   search: string,
   status: "all" | "active" | "inactive",
   page: number,
-  limit: number
+  limit: number,
+  productType?: "GENERAL" | "MEDICINE"
 ): Promise<BrandListResult> {
   const conditions: string[] = ["deleted_at IS NULL"];
   const params: unknown[] = [];
@@ -48,6 +50,11 @@ export async function listBrands(
   if (status !== "all") {
     params.push(status === "active");
     conditions.push(`is_active = $${params.length}`);
+  }
+
+  if (productType) {
+    params.push(productType);
+    conditions.push(`product_type IN ('BOTH', $${params.length})`);
   }
 
   const whereClause = conditions.join(" AND ");
@@ -103,6 +110,7 @@ export async function updateBrand(
          ELSE description
        END,
        updated_at = NOW()
+       ,product_type = COALESCE($5, product_type)
      WHERE id = $1 AND deleted_at IS NULL
      RETURNING ${BRAND_COLUMNS}`,
     [
@@ -110,6 +118,7 @@ export async function updateBrand(
       input.name ?? null,
       Object.hasOwn(input, "description"),
       input.description ?? null,
+      input.product_type ?? null,
     ]
   );
 

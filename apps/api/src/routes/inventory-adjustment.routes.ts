@@ -1,0 +1,16 @@
+import {Router} from "express";
+import {authenticate} from "../middleware/auth.middleware.js";
+import {requirePermission} from "../middleware/require-permission.js";
+import {approveAdjustmentController,cancelAdjustmentController,createAdjustmentController,getAdjustmentController,listAdjustmentsController,postAdjustmentController,rejectAdjustmentController,replaceAdjustmentController,submitAdjustmentController} from "../controllers/inventory-adjustment.controller.js";
+const router=Router();
+router.use(authenticate);
+router.get("/",requirePermission("inventory.view"),listAdjustmentsController);
+router.post("/",requirePermission("inventory.adjustment.manage"),createAdjustmentController);
+router.get("/:id",requirePermission("inventory.view"),getAdjustmentController);
+router.put("/:id",requirePermission("inventory.adjustment.manage"),replaceAdjustmentController);
+router.post("/:id/submit",requirePermission("inventory.adjustment.manage"),submitAdjustmentController);
+router.post("/:id/cancel",requirePermission("inventory.adjustment.manage"),cancelAdjustmentController);
+router.post("/:id/approve",requirePermission("inventory.adjustment.approve"),approveAdjustmentController);
+router.post("/:id/reject",requirePermission("inventory.adjustment.approve"),rejectAdjustmentController);
+router.post("/:id/post",requirePermission("inventory.adjustment.approve"),postAdjustmentController);
+export default router;

@@ -1,12 +1,16 @@
 
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { X, Plus, Trash2, Package } from "lucide-react";
 
-import { createProduct, updateProduct } from "@/lib/products/api";
+import { createProduct } from "@/lib/products/api";
+import { apiRequest } from "@/lib/api/client";
 import {
   getProductFormMasterData,
+  getProductAttributes,
+  searchBrands,
+  type BrandOption,
   type ProductFormMasterData,
 } from "@/lib/products/master-data";
 
@@ -28,6 +32,8 @@ import MasterDataQuickAddDialog, {
 } from "@/components/forms/master-data-quick-add-dialog";
 
 import SearchableSelect from "@/components/forms/searchable-select";
+import CategoryAttributeManager from "@/components/forms/category-attribute-manager";
+import { ProductCombinedEditor, type CombinedEditorHandle } from "@/components/forms/product-combined-editor";
 
 import type {
   Product,
@@ -40,6 +46,7 @@ interface ProductFormDialogProps {
   product?: Product | null;
   onClose: () => void;
   onCreated: () => void;
+  onVariantChanged?: () => void;
 }
 
 interface BarcodeRow {
@@ -74,6 +81,7 @@ function ProductFormDialogContent({
   onCreated,
 }: ProductFormDialogProps) {
   const isEditing = Boolean(product);
+  const combinedEditorRef = useRef<CombinedEditorHandle>(null);
 
   const [masterData, setMasterData] =
     useState<ProductFormMasterData>(EMPTY_MASTER_DATA);
@@ -96,6 +104,8 @@ function ProductFormDialogContent({
   const [departmentId, setDepartmentId] = useState("");
   const [categoryId, setCategoryId] = useState(product?.category_id ?? "");
   const [brandId, setBrandId] = useState(product?.brand_id ?? "");
+  const [brandSearch, setBrandSearch] = useState("");
+  const [brandResults, setBrandResults] = useState<BrandOption[]>([]);
 
   /* Medicine fields */
 
@@ -116,6 +126,7 @@ function ProductFormDialogContent({
 
   const [extraUnitPurchase, setExtraUnitPurchase] = useState(true);
   const [extraUnitSale, setExtraUnitSale] = useState(true);
+  const [moreUnits, setMoreUnits] = useState<Array<{unitId:string; factor:string; purchase:boolean; sale:boolean}>>([]);
 
   /* Attributes */
 
@@ -181,6 +192,13 @@ function ProductFormDialogContent({
 
   useEffect(() => {
     if (!open) return;
+    let active=true;
+    const timer=setTimeout(()=>{void searchBrands(brandSearch,productType).then(results=>{if(active)setBrandResults(results);}).catch(()=>{if(active)setError("Unable to search brands.");});},250);
+    return ()=>{active=false;clearTimeout(timer);};
+  },[open,brandSearch,productType]);
+
+  useEffect(() => {
+    if (!open) return;
 
     let cancelled = false;
 
@@ -242,6 +260,7 @@ function ProductFormDialogContent({
 
     setExtraUnitPurchase(true);
     setExtraUnitSale(true);
+    setMoreUnits([]);
 
     setAttributeValues({});
     setVariantNameAttributeIds([]);
@@ -270,10 +289,9 @@ function ProductFormDialogContent({
     (category) => category.id === categoryId,
   );
   
-  const effectiveDepartmentId =
-    isEditing && selectedProductCategory
-      ? selectedProductCategory.department_id
-      : departmentId;
+  const pharmacyDepartment = masterData.departments.find(d => d.name.trim().toLowerCase() === "pharmacy");
+  const effectiveDepartmentId = departmentId ||
+    (isEditing ? selectedProductCategory?.department_id : productType === "MEDICINE" ? pharmacyDepartment?.id : "") || "";
 
       const availableCategories = useMemo(() => {
         if (!effectiveDepartmentId) return [];
@@ -297,11 +315,11 @@ function ProductFormDialogContent({
 
   const departmentOptions = useMemo(
     () =>
-      masterData.departments.map((department) => ({
+      masterData.departments.filter(department => productType === "GENERAL" || (isEditing && department.id === effectiveDepartmentId) || department.name.trim().toLowerCase() === "pharmacy").map((department) => ({
         value: department.id,
         label: department.name,
       })),
-    [masterData.departments],
+    [masterData.departments, productType, isEditing, effectiveDepartmentId],
   );
 
   const categoryOptions = useMemo(
@@ -314,12 +332,16 @@ function ProductFormDialogContent({
   );
 
   const brandOptions = useMemo(
-    () =>
-      masterData.brands.map((brand) => ({
+    () => {
+      const options=new Map<string,BrandOption>();
+      for(const brand of [...masterData.brands,...brandResults]) if(brand.product_type === "BOTH" || brand.product_type === productType || (isEditing && brand.id === brandId)) options.set(brand.id,brand);
+      if(product?.brand_id&&product.brand_name&&!options.has(product.brand_id)) options.set(product.brand_id,{id:product.brand_id,name:product.brand_name,product_type:productType});
+      return [...options.values()].map((brand) => ({
         value: brand.id,
         label: brand.name,
-      })),
-    [masterData.brands],
+      }));
+    },
+    [masterData.brands, brandResults, productType, isEditing, brandId, product],
   );
 
   const baseUnitOptions = useMemo(
@@ -357,6 +379,9 @@ function ProductFormDialogContent({
 
     switch (type) {
       case "department": {
+        if (productType === "MEDICINE" && name.toLowerCase() !== "pharmacy") {
+          throw new Error("The medicine department must be named Pharmacy.");
+        }
         const response = await createDepartment({
           name,
           code: values.code.trim(),
@@ -378,22 +403,30 @@ function ProductFormDialogContent({
       }
 
       case "category": {
-        if (!departmentId) {
+        if (!effectiveDepartmentId) {
           throw new Error("Please select a department first.");
+        }
+        if (values.product_type === "MEDICINE" && effectiveDepartmentId !== pharmacyDepartment?.id) {
+          throw new Error("Medicine categories must be in the Pharmacy department.");
         }
 
         const response = await createProductCategory({
-          department_id: departmentId,
+          department_id: effectiveDepartmentId,
+          product_type: values.product_type,
           parent_id: null,
           code: values.code.trim() || null,
           name,
           description,
+          attributes: values.attributes,
         });
 
         const created = response.data;
 
+        const attributes = await getProductAttributes();
+
         setMasterData((previous) => ({
           ...previous,
+          attributes,
           categories: [
             ...previous.categories,
             {
@@ -406,6 +439,11 @@ function ProductFormDialogContent({
         }));
 
         setCategoryId(created.id);
+        if (created.product_type !== "BOTH" && created.product_type !== productType) {
+          setProductType(created.product_type);
+          setDepartmentId(effectiveDepartmentId);
+          setBrandId("");
+        }
         setAttributeValues({});
         setVariantNameAttributeIds([]);
         break;
@@ -415,6 +453,7 @@ function ProductFormDialogContent({
         const response = await createBrand({
           name,
           description,
+          product_type: productType,
         });
 
         const created = response.data;
@@ -626,7 +665,7 @@ function ProductFormDialogContent({
         return;
       }
 
-      if (!departmentId) {
+      if (!effectiveDepartmentId) {
         setError("Please select a department.");
         return;
       }
@@ -644,12 +683,7 @@ function ProductFormDialogContent({
       try {
         setSubmitting(true);
 
-        await updateProduct(product.id, {
-          name: finalProductName,
-          category_id: categoryId,
-          brand_id: brandId || null,
-          description: description.trim() || null,
-        });
+        await apiRequest(`/api/products/${encodeURIComponent(product.id)}/complete`, {method:"PUT",body:{product:{name:finalProductName,category_id:categoryId,brand_id:brandId||null,description:description.trim()||null},variants:combinedEditorRef.current?.getChanges() ?? []}});
 
         resetForm();
         onCreated();
@@ -690,8 +724,8 @@ function ProductFormDialogContent({
       return;
     }
 
-    if (!departmentId) {
-      setError("Please select a department.");
+    if (!effectiveDepartmentId) {
+      setError(productType === "MEDICINE" ? "Create the Pharmacy department first." : "Please select a department.");
       return;
     }
 
@@ -732,9 +766,15 @@ function ProductFormDialogContent({
       return;
     }
 
-    /* Validate required general-product attributes */
+    const selectedUnits = [baseUnitId, ...(extraUnitId ? [extraUnitId] : []), ...moreUnits.map(unit => unit.unitId)];
+    if (selectedUnits.some(id => !id) || new Set(selectedUnits).size !== selectedUnits.length || moreUnits.some(unit => !Number.isFinite(Number(unit.factor)) || Number(unit.factor) <= 0 || (!unit.purchase && !unit.sale))) {
+      setError("Choose a different unit for each row, enter a positive conversion, and enable purchase or sale.");
+      return;
+    }
 
-    if (productType === "GENERAL") {
+    /* Validate required category attributes */
+
+    {
       for (const attribute of availableAttributes) {
         if (
           attribute.is_required &&
@@ -801,21 +841,19 @@ function ProductFormDialogContent({
             },
           ]
         : []),
+      ...moreUnits.map(unit => ({ unit_id: unit.unitId, conversion_factor: Number(unit.factor), is_purchase_unit: unit.purchase, is_sale_unit: unit.sale })),
     ];
 
     /* Build attributes */
 
-    const attributes =
-      productType === "GENERAL"
-        ? availableAttributes
+    const attributes = availableAttributes
             .filter((attribute) =>
               attributeValues[attribute.id]?.trim(),
             )
             .map((attribute) => ({
               attribute_definition_id: attribute.id,
               value_text: attributeValues[attribute.id].trim(),
-            }))
-        : [];
+            }));
 
     /* Common product fields */
 
@@ -956,7 +994,7 @@ function ProductFormDialogContent({
                     <div className="grid grid-cols-2 gap-3">
                       <button
                         type="button"
-                        onClick={() => setProductType("GENERAL")}
+                        onClick={() => {if(productType!=="GENERAL"){setProductType("GENERAL");setDepartmentId("");setCategoryId("");setBrandId("");setAttributeValues({});setVariantNameAttributeIds([]);}}}
                         className={`rounded-xl border p-4 text-left transition ${
                           productType === "GENERAL"
                             ? "border-emerald-500 bg-emerald-50 ring-1 ring-emerald-500"
@@ -973,7 +1011,7 @@ function ProductFormDialogContent({
 
                       <button
                         type="button"
-                        onClick={() => setProductType("MEDICINE")}
+                        onClick={() => {if(productType!=="MEDICINE"){setProductType("MEDICINE");setDepartmentId("");setCategoryId("");setBrandId("");setAttributeValues({});setVariantNameAttributeIds([]);}}}
                         className={`rounded-xl border p-4 text-left transition ${
                           productType === "MEDICINE"
                             ? "border-emerald-500 bg-emerald-50 ring-1 ring-emerald-500"
@@ -1061,6 +1099,7 @@ function ProductFormDialogContent({
                             options={departmentOptions}
                             value={effectiveDepartmentId}
                             onChange={(value) => {
+                              if (value === effectiveDepartmentId) return;
                               setDepartmentId(value);
                               setCategoryId("");
                               setAttributeValues({});
@@ -1073,6 +1112,7 @@ function ProductFormDialogContent({
 
                         {!isEditing && quickAddButton("department")}
                       </div>
+                      {!isEditing && productType === "MEDICINE" && !pharmacyDepartment && <p className="mt-1 text-xs text-amber-700">Create a department named Pharmacy to add medicine products.</p>}
                     </div>
 
                     {/* Product category */}
@@ -1088,22 +1128,33 @@ function ProductFormDialogContent({
                             options={categoryOptions}
                             value={categoryId}
                             onChange={(value) => {
+                              const category = masterData.categories.find(item => item.id === value);
+                              if (category && category.product_type !== "BOTH" && category.product_type !== productType) {
+                                if (isEditing) { setError("This category does not match the existing product type."); return; }
+                                if (category.product_type === "MEDICINE" && effectiveDepartmentId !== pharmacyDepartment?.id) { setError("Medicine categories must be in the Pharmacy department."); return; }
+                                setProductType(category.product_type);
+                                setDepartmentId(effectiveDepartmentId);
+                                setBrandId("");
+                              }
+                              setError("");
                               setCategoryId(value);
                               setAttributeValues({});
                               setVariantNameAttributeIds([]);
                             }}
                             placeholder={
-                              departmentId
+                              effectiveDepartmentId
                                 ? "Select category"
                                 : "Select department first"
                             }
                             searchPlaceholder="Search categories..."
-                            disabled={!departmentId}
+                            disabled={!effectiveDepartmentId}
                           />
                         </div>
 
                         {!isEditing && quickAddButton("category")}
                       </div>
+                      {selectedProductCategory && <p className="mt-1 text-xs text-gray-500">Category type: {selectedProductCategory.product_type === "BOTH" ? "Medicine and general products (choose product type above)" : selectedProductCategory.product_type === "MEDICINE" ? "Medicine" : "General product"}.</p>}
+                      {categoryId && <div className="mt-2"><CategoryAttributeManager key={categoryId} categoryId={categoryId} onChanged={() => { void getProductAttributes().then(attributes => setMasterData(previous => ({...previous, attributes}))).catch(() => setError("Attributes changed, but the list could not be refreshed. Reopen the product form.")); }}/></div>}
                     </div>
 
                     {/* Brand */}
@@ -1119,7 +1170,8 @@ function ProductFormDialogContent({
                           <SearchableSelect
                             options={brandOptions}
                             value={brandId}
-                            onChange={setBrandId}
+                            onChange={(value)=>{const selected=brandResults.find(item=>item.id===value);if(selected)setMasterData(previous=>({...previous,brands:[...previous.brands.filter(item=>item.id!==value),selected]}));setBrandId(value);}}
+                            onSearchChange={setBrandSearch}
                             placeholder="Select brand"
                             searchPlaceholder="Search brands..."
                             allowClear
@@ -1154,15 +1206,18 @@ function ProductFormDialogContent({
                 {isEditing && (
                   <section className="rounded-xl border border-blue-200 bg-blue-50 p-4">
                     <p className="text-sm font-semibold text-blue-900">
-                      Existing product records are protected
+                      Saving product changes
                     </p>
                     <p className="mt-1 text-sm text-blue-800">
-                      Saving these changes will not recreate or modify
-                      existing variants, medicine details, SKUs, units,
-                      barcodes, or stock records.
+                      Save Changes applies product details, variant attributes,
+                      and units together. Product and variant IDs and barcodes
+                      stay unchanged. Base units can be changed before stock
+                      or transaction records exist.
                     </p>
                   </section>
                 )}
+
+                {isEditing && product?.variants && <ProductCombinedEditor ref={combinedEditorRef} variants={product.variants} units={masterData.units} definitions={masterData.attributes} categoryId={categoryId} masters={masterData} />}
 
                 {/* CREATE-ONLY SECTIONS */}
 
@@ -1181,20 +1236,7 @@ function ProductFormDialogContent({
                             <label className={labelClass}>Generic Name</label>
 
                             <div className="flex gap-2">
-                              <select
-                                value={genericNameId}
-                                onChange={(event) =>
-                                  setGenericNameId(event.target.value)
-                                }
-                                className={`${inputClass} min-w-0 flex-1`}
-                              >
-                                <option value="">Select generic name</option>
-                                {masterData.genericNames.map((item) => (
-                                  <option key={item.id} value={item.id}>
-                                    {item.name}
-                                  </option>
-                                ))}
-                              </select>
+                              <SearchableSelect value={genericNameId} onChange={setGenericNameId} options={masterData.genericNames.map(item => ({value: item.id, label: item.name}))} placeholder="Select generic name" searchPlaceholder="Search generic names..." allowClear />
 
                               {quickAddButton("genericName")}
                             </div>
@@ -1204,21 +1246,7 @@ function ProductFormDialogContent({
                             <label className={labelClass}>Strength *</label>
 
                             <div className="flex gap-2">
-                              <select
-                                value={strengthId}
-                                onChange={(event) =>
-                                  setStrengthId(event.target.value)
-                                }
-                                className={`${inputClass} min-w-0 flex-1`}
-                                required
-                              >
-                                <option value="">Select strength</option>
-                                {masterData.strengths.map((item) => (
-                                  <option key={item.id} value={item.id}>
-                                    {item.name}
-                                  </option>
-                                ))}
-                              </select>
+                              <SearchableSelect value={strengthId} onChange={setStrengthId} options={masterData.strengths.map(item => ({value: item.id, label: item.name}))} placeholder="Select strength" searchPlaceholder="Search strengths..." />
 
                               {quickAddButton("strength")}
                             </div>
@@ -1230,21 +1258,7 @@ function ProductFormDialogContent({
                             </label>
 
                             <div className="flex gap-2">
-                              <select
-                                value={dosageFormId}
-                                onChange={(event) =>
-                                  setDosageFormId(event.target.value)
-                                }
-                                className={`${inputClass} min-w-0 flex-1`}
-                                required
-                              >
-                                <option value="">Select dosage form</option>
-                                {masterData.dosageForms.map((item) => (
-                                  <option key={item.id} value={item.id}>
-                                    {item.name}
-                                  </option>
-                                ))}
-                              </select>
+                              <SearchableSelect value={dosageFormId} onChange={setDosageFormId} options={masterData.dosageForms.map(item => ({value: item.id, label: item.name}))} placeholder="Select dosage form" searchPlaceholder="Search dosage forms..." />
 
                               {quickAddButton("dosageForm")}
                             </div>
@@ -1256,20 +1270,7 @@ function ProductFormDialogContent({
                             </label>
 
                             <div className="flex gap-2">
-                              <select
-                                value={manufacturerId}
-                                onChange={(event) =>
-                                  setManufacturerId(event.target.value)
-                                }
-                                className={`${inputClass} min-w-0 flex-1`}
-                              >
-                                <option value="">Select manufacturer</option>
-                                {masterData.manufacturers.map((item) => (
-                                  <option key={item.id} value={item.id}>
-                                    {item.name}
-                                  </option>
-                                ))}
-                              </select>
+                              <SearchableSelect value={manufacturerId} onChange={setManufacturerId} options={masterData.manufacturers.map(item => ({value: item.id, label: item.name}))} placeholder="Select manufacturer" searchPlaceholder="Search manufacturers..." allowClear />
 
                               {quickAddButton("manufacturer")}
                             </div>
@@ -1281,22 +1282,7 @@ function ProductFormDialogContent({
                             </label>
 
                             <div className="flex gap-2">
-                              <select
-                                value={medicineCategoryId}
-                                onChange={(event) =>
-                                  setMedicineCategoryId(event.target.value)
-                                }
-                                className={`${inputClass} min-w-0 flex-1`}
-                              >
-                                <option value="">
-                                  Select medicine category
-                                </option>
-                                {masterData.medicineCategories.map((item) => (
-                                  <option key={item.id} value={item.id}>
-                                    {item.name}
-                                  </option>
-                                ))}
-                              </select>
+                              <SearchableSelect value={medicineCategoryId} onChange={setMedicineCategoryId} options={masterData.medicineCategories.map(item => ({value: item.id, label: item.name}))} placeholder="Select medicine category" searchPlaceholder="Search medicine categories..." allowClear />
 
                               {quickAddButton("medicineCategory")}
                             </div>
@@ -1385,7 +1371,7 @@ function ProductFormDialogContent({
 
                       <div className="mt-5 border-t border-gray-200 pt-4">
                         <h4 className="mb-3 text-sm font-semibold text-gray-800">
-                          Additional Unit (Optional)
+                          Additional Units (Optional)
                         </h4>
 
                         <div className="grid gap-4 sm:grid-cols-2">
@@ -1467,21 +1453,32 @@ function ProductFormDialogContent({
                           10 when the base unit is Strip and the additional
                           unit is Box.
                         </p>
+                        {moreUnits.map((unit, index) => (
+                          <div key={index} className="mt-3 flex flex-wrap items-end gap-3">
+                            <label className="min-w-40 flex-1 text-sm">Additional unit<select className={inputClass} value={unit.unitId} onChange={event => setMoreUnits(rows => rows.map((row, i) => i === index ? {...row, unitId:event.target.value} : row))}><option value="">Select unit</option>{masterData.units.filter(option => option.id !== baseUnitId).map(option => <option key={option.id} value={option.id}>{option.name}</option>)}</select></label>
+                            <label className="min-w-40 flex-1 text-sm">Base units per unit<input className={inputClass} type="number" min="0.00000001" step="any" value={unit.factor} onChange={event => setMoreUnits(rows => rows.map((row, i) => i === index ? {...row, factor:event.target.value} : row))}/></label>
+                            <div className="flex h-10 items-center gap-4">
+                              <label className="inline-flex items-center gap-2 whitespace-nowrap text-sm"><input type="checkbox" checked={unit.purchase} onChange={event => setMoreUnits(rows => rows.map((row, i) => i === index ? {...row, purchase:event.target.checked} : row))}/> Purchase</label>
+                              <label className="inline-flex items-center gap-2 whitespace-nowrap text-sm"><input type="checkbox" checked={unit.sale} onChange={event => setMoreUnits(rows => rows.map((row, i) => i === index ? {...row, sale:event.target.checked} : row))}/> Sale</label>
+                              <button type="button" onClick={() => setMoreUnits(rows => rows.filter((_, i) => i !== index))} className="rounded border px-3 py-2 text-sm">Remove</button>
+                            </div>
+                          </div>
+                        ))}
+                        <button type="button" onClick={() => setMoreUnits(rows => [...rows, {unitId:"",factor:"1",purchase:true,sale:true}])} className="mt-3 rounded border px-3 py-2 text-sm">Add another unit</button>
+                        <p className="mt-2 text-xs text-gray-500">Enter every conversion in base units. For example, a box of 12 strips of 12 tablets is 144 tablets per box.</p>
                       </div>
                     </section>
 
-                    {/* General product attributes */}
+                    {/* Category and global attributes */}
 
-                    {productType === "GENERAL" && (
+                    {(
                       <section className={sectionClass}>
                         <h3 className="mb-2 font-semibold text-gray-900">
                           4. Variant Attributes
                         </h3>
 
                         <p className="mb-4 text-sm text-gray-500">
-                          Enter the attributes for this variant. Select which
-                          attributes should appear in its generated variant
-                          name.
+                          Enter the attributes for this variant. {productType === "GENERAL" ? "Select which attributes should appear in its generated variant name." : "Medicine variant names are generated from medicine details."}
                         </p>
 
                         {availableAttributes.length === 0 ? (
@@ -1546,7 +1543,7 @@ function ProductFormDialogContent({
                                   )}
                                 </div>
 
-                                <div className="flex items-center">
+                                {productType === "GENERAL" && <div className="flex items-center">
                                   <label className="flex items-center gap-2 text-sm text-gray-700">
                                     <input
                                       type="checkbox"
@@ -1562,7 +1559,7 @@ function ProductFormDialogContent({
                                     />
                                     Include in variant name
                                   </label>
-                                </div>
+                                </div>}
                               </div>
                             ))}
                           </div>
@@ -1709,7 +1706,8 @@ function ProductFormDialogContent({
       {!isEditing && quickAddType && (
         <MasterDataQuickAddDialog
           type={quickAddType}
-          departmentId={departmentId}
+          departmentId={effectiveDepartmentId}
+          productType={productType}
           onClose={() => setQuickAddType(null)}
           onSave={handleQuickAdd}
         />

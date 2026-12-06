@@ -4,6 +4,7 @@ export interface BrandRow extends QueryResultRow {
   id: string;
   name: string;
   description: string | null;
+  product_type: "GENERAL" | "MEDICINE" | "BOTH";
   is_active: boolean;
   created_at: Date;
   updated_at: Date;

@@ -22,11 +22,14 @@ export interface QuickAddValues {
   description: string;
   symbol: string;
   allows_fraction: boolean;
+  product_type: "GENERAL" | "MEDICINE" | "BOTH";
+  attributes: Array<{name:string;data_type:"TEXT"|"NUMBER"|"BOOLEAN"|"DATE";unit_label:string|null;is_required:boolean}>;
 }
 
 interface Props {
   type: QuickAddType;
   departmentId: string;
+  productType: "GENERAL" | "MEDICINE";
   onClose: () => void;
   onSave: (type: QuickAddType, values: QuickAddValues) => Promise<void>;
 }
@@ -47,6 +50,7 @@ const TITLES: Record<QuickAddType, string> = {
 export default function MasterDataQuickAddDialog({
   type,
   departmentId,
+  productType,
   onClose,
   onSave,
 }: Props) {
@@ -55,6 +59,8 @@ export default function MasterDataQuickAddDialog({
   const [description, setDescription] = useState("");
   const [symbol, setSymbol] = useState("");
   const [allowsFraction, setAllowsFraction] = useState(false);
+  const [categoryProductType, setCategoryProductType] = useState<"GENERAL" | "MEDICINE" | "BOTH">(productType);
+  const [attributes, setAttributes] = useState<QuickAddValues["attributes"]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -93,6 +99,8 @@ export default function MasterDataQuickAddDialog({
         description: description.trim(),
         symbol: symbol.trim(),
         allows_fraction: allowsFraction,
+        product_type: categoryProductType,
+        attributes,
       });
 
       onClose();
@@ -110,7 +118,7 @@ export default function MasterDataQuickAddDialog({
 
   return (
     <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/50 p-4">
-      <div className="w-full max-w-md overflow-hidden rounded-2xl bg-white shadow-2xl">
+      <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl bg-white shadow-2xl">
         <div className="flex items-center justify-between border-b border-gray-200 px-5 py-4">
           <h2 className="font-semibold text-gray-900">
             Add New {TITLES[type]}
@@ -181,6 +189,8 @@ export default function MasterDataQuickAddDialog({
             </div>
           )}
 
+          {isCategory && <div><label className="mb-1.5 block text-sm font-medium text-gray-700">Category product type *</label><select className={inputClass} value={categoryProductType} onChange={event => setCategoryProductType(event.target.value as typeof categoryProductType)}><option value="GENERAL">General products</option><option value="MEDICINE">Medicine</option><option value="BOTH">Medicine and general products</option></select><p className="mt-1 text-xs text-gray-500">Selecting this category will use its product type in the product form.</p></div>}
+
           {isUnit && (
             <>
               <div>
@@ -207,6 +217,12 @@ export default function MasterDataQuickAddDialog({
               </label>
             </>
           )}
+
+          {isCategory && <div className="space-y-3 rounded-lg border p-3">
+            <div className="flex items-center justify-between"><span className="text-sm font-medium">Variant attributes</span><button type="button" className="text-sm text-emerald-700" onClick={()=>setAttributes(old=>[...old,{name:"",data_type:"TEXT",unit_label:null,is_required:false}])}>+ Add attribute</button></div>
+            <p className="text-xs text-gray-500">These fields will appear when adding products in this category.</p>
+            {attributes.map((a,i)=><div key={i} className="space-y-2 border-t pt-2"><div className="flex gap-2"><input className={inputClass} placeholder="Attribute name" required value={a.name} onChange={e=>setAttributes(old=>old.map((x,n)=>n===i?{...x,name:e.target.value}:x))}/><button type="button" className="text-sm text-red-700" onClick={()=>setAttributes(old=>old.filter((_,n)=>n!==i))}>Remove</button></div><select className={inputClass} value={a.data_type} onChange={e=>setAttributes(old=>old.map((x,n)=>n===i?{...x,data_type:e.target.value as typeof a.data_type}:x))}><option value="TEXT">Text</option><option value="NUMBER">Number</option><option value="BOOLEAN">Yes / No</option><option value="DATE">Date</option></select><input className={inputClass} placeholder="Unit label (optional)" value={a.unit_label??""} onChange={e=>setAttributes(old=>old.map((x,n)=>n===i?{...x,unit_label:e.target.value||null}:x))}/><label className="flex gap-2 text-sm"><input type="checkbox" checked={a.is_required} onChange={e=>setAttributes(old=>old.map((x,n)=>n===i?{...x,is_required:e.target.checked}:x))}/>Required</label></div>)}
+          </div>}
 
           {hasDescription && (
             <div>

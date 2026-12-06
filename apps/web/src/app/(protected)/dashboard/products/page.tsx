@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type FormEvent,
 } from "react";
@@ -200,6 +201,7 @@ export default function ProductsPage() {
 
   const [search, setSearch] = useState("");
   const [searchInput, setSearchInput] = useState("");
+  const productRequestId = useRef(0);
 
   const [status, setStatus] = useState<ProductStatus>("active");
 
@@ -345,6 +347,7 @@ export default function ProductsPage() {
   /* ------------------------------------------------------------------------ */
 
   const loadProducts = useCallback(async () => {
+    const requestId = ++productRequestId.current;
     try {
       setLoading(true);
       setError("");
@@ -362,25 +365,29 @@ export default function ProductsPage() {
           limit: pagination.limit,
         });
 
-        setProducts(response.data);
-        setPagination(response.pagination);
+        if (requestId === productRequestId.current) {
+          setProducts(response.data);
+          setPagination(response.pagination);
+        }
       } else {
         params.status = status;
         params.product_type = productType;
 
         const response = await getProducts(params);
 
-        setProducts(response.data);
-        setPagination(response.pagination);
+        if (requestId === productRequestId.current) {
+          setProducts(response.data);
+          setPagination(response.pagination);
+        }
       }
     } catch (err) {
-      setError(
+      if (requestId === productRequestId.current) setError(
         err instanceof Error
           ? err.message
           : "Unable to load products.",
       );
     } finally {
-      setLoading(false);
+      if (requestId === productRequestId.current) setLoading(false);
     }
   }, [
     search,
@@ -411,6 +418,7 @@ export default function ProductsPage() {
   }
 
   function clearSearch() {
+    if (search) productRequestId.current++;
     setSearchInput("");
     setSearch("");
 
@@ -482,11 +490,9 @@ export default function ProductsPage() {
     if (wasEditing) {
       const editedId = editingProduct.id;
 
-      setProductDetails((previous) => {
-        const next = { ...previous };
-        delete next[editedId];
-        return next;
-      });
+      void getProductById(editedId).then(response => {
+        setProductDetails(previous => ({ ...previous, [editedId]: response.data }));
+      }).catch(err => setError(err instanceof Error ? err.message : "Unable to refresh product details."));
 
       setEditingProduct(null);
       setCreateDialogOpen(false);
@@ -512,6 +518,17 @@ export default function ProductsPage() {
     }));
 
     // The loadProducts effect runs after the filter state changes.
+  }
+
+  async function refreshEditedDetails() {
+    if (!editingProduct) return;
+    try {
+      const response = await getProductById(editingProduct.id);
+      setProductDetails(previous => ({ ...previous, [response.data.id]: response.data }));
+      void loadProducts();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to refresh product details.");
+    }
   }
 
   function handleProductDialogClose() {
@@ -875,9 +892,16 @@ export default function ProductsPage() {
             <input
               type="search"
               value={searchInput}
-              onChange={(event) =>
-                setSearchInput(event.target.value)
-              }
+              onChange={(event) => {
+                const value = event.target.value;
+                const nextSearch = value.trim();
+                setSearchInput(value);
+                if (nextSearch !== search) {
+                  productRequestId.current++;
+                  setSearch(nextSearch);
+                  setPagination((previous) => ({ ...previous, page: 1 }));
+                }
+              }}
               placeholder="Search by product name, brand, SKU or barcode..."
               className="w-full rounded-lg border border-gray-300 py-2.5 pl-10 pr-3 text-sm text-gray-900 outline-none transition placeholder:text-gray-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100"
             />
@@ -890,7 +914,6 @@ export default function ProductsPage() {
             Search
           </button>
 
-          {search && (
             <button
               type="button"
               onClick={clearSearch}
@@ -898,7 +921,6 @@ export default function ProductsPage() {
             >
               Clear
             </button>
-          )}
         </form>
 
         <div className="mt-4 flex flex-col justify-between gap-3 border-t border-gray-100 pt-4 sm:flex-row sm:items-center">
@@ -1573,6 +1595,7 @@ open={createDialogOpen || editingProduct !== null}
 product={editingProduct}
 onClose={handleProductDialogClose}
 onCreated={handleProductSaved}
+onVariantChanged={() => { void refreshEditedDetails(); }}
 />6
     </div>
   );
@@ -1624,7 +1647,7 @@ function UnitList({
               </p>
 
               <p className="mt-0.5 text-[10px] text-gray-500">
-                Conversion: {unit.conversion_factor}
+                <span title={`Exact conversion: ${unit.conversion_factor}`}>Conversion: {Number(unit.conversion_factor).toFixed(2)}</span>
               </p>
             </div>
           ))}

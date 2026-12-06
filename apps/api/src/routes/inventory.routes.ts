@@ -1,0 +1,24 @@
+import { Router } from "express";
+import { authenticate } from "../middleware/auth.middleware.js";
+import { requirePermission } from "../middleware/require-permission.js";
+import { activateLocationController, archiveLocationController, createLocationController, deactivateLocationController, getLocationController, listArchivedLocationsController, listBalancesController, listBatchesController, listExpiryAlertsController, listLocationsController, listLowStockController, listMovementsController, listSerialsController, openingStockController, restoreLocationController, updateLocationController } from "../controllers/inventory.controller.js";
+
+const router = Router();
+router.use(authenticate);
+router.get("/balances", requirePermission("inventory.view"), listBalancesController);
+router.get("/movements", requirePermission("inventory.view"), listMovementsController);
+router.get("/batches", requirePermission("inventory.view"), listBatchesController);
+router.get("/serials", requirePermission("inventory.view"), listSerialsController);
+router.get("/alerts/low-stock", requirePermission("inventory.view"), listLowStockController);
+router.get("/alerts/expiry", requirePermission("inventory.view"), listExpiryAlertsController);
+router.post("/opening-stock", requirePermission("inventory.opening-stock.create"), openingStockController);
+router.get("/locations", requirePermission("inventory.view"), listLocationsController);
+router.post("/locations", requirePermission("inventory.location.manage"), createLocationController);
+router.get("/locations/archived", requirePermission("inventory.view"), listArchivedLocationsController);
+router.get("/locations/:id", requirePermission("inventory.view"), getLocationController);
+router.patch("/locations/:id", requirePermission("inventory.location.manage"), updateLocationController);
+router.patch("/locations/:id/activate", requirePermission("inventory.location.manage"), activateLocationController);
+router.patch("/locations/:id/deactivate", requirePermission("inventory.location.manage"), deactivateLocationController);
+router.delete("/locations/:id", requirePermission("inventory.location.manage"), archiveLocationController);
+router.patch("/locations/:id/restore", requirePermission("inventory.location.manage"), restoreLocationController);
+export default router;

@@ -27,6 +27,17 @@ import unitRoutes from "./routes/unit.routes.js";
 import productVariantUnitRoutes from "./routes/product-variant-unit.routes.js";
 import productBarcodeRoutes from "./routes/product-barcode.routes.js";
 import productRoutes from "./routes/product.routes.js";
+import productCombinedUpdateRoutes from "./routes/product-combined-update.routes.js";
+import inventoryRoutes from "./routes/inventory.routes.js";
+import inventoryReportRoutes from "./routes/inventory-report.routes.js";
+import inventorySerialReconciliationRoutes from "./routes/inventory-serial-reconciliation.routes.js";
+import inventorySerialCountRoutes from "./routes/inventory-serial-count.routes.js";
+import purchaseRoutes from "./routes/purchase.routes.js";
+import supplierRoutes from "./routes/supplier.routes.js";
+import inventoryAdjustmentRoutes from "./routes/inventory-adjustment.routes.js";
+import stockTransferRoutes from "./routes/stock-transfer.routes.js";
+import stockCountRoutes from "./routes/stock-count.routes.js";
+import inventoryReorderRoutes from "./routes/inventory-reorder.routes.js";
 const app = express();
 
 // --------------------------------------------------
@@ -147,5 +158,16 @@ app.use(
 app.use("/api/units", unitRoutes);
 app.use("/api/product-variant-units", productVariantUnitRoutes);
 app.use("/api/product-barcodes", productBarcodeRoutes);
+app.use("/api/products", productCombinedUpdateRoutes);
 app.use("/api/products", productRoutes);
+app.use("/api/purchases", purchaseRoutes);
+app.use("/api/suppliers", supplierRoutes);
+app.use("/api/inventory/adjustments", inventoryAdjustmentRoutes);
+app.use("/api/inventory/transfers", stockTransferRoutes);
+app.use("/api/inventory/counts", stockCountRoutes);
+app.use("/api/inventory/reorder-levels", inventoryReorderRoutes);
+app.use("/api/inventory/reports", inventoryReportRoutes);
+app.use("/api/inventory/serial-reconciliations", inventorySerialReconciliationRoutes);
+app.use("/api/inventory/serial-counts", inventorySerialCountRoutes);
+app.use("/api/inventory", inventoryRoutes);
 export default app;

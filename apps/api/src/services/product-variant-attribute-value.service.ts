@@ -8,7 +8,7 @@ import type {
   UpsertProductVariantAttributeValueInput,
 } from "../validators/product-variant-attribute-value.validator.js";
 
-function validateValue(
+export function validateValue(
   dataType: AttributeDataType,
   value: string
 ): void {

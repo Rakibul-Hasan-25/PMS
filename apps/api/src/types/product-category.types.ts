@@ -8,6 +8,7 @@ export interface ProductCategoryRow extends QueryResultRow {
   parent_name: string | null;
   code: string | null;
   name: string;
+  product_type: "GENERAL" | "MEDICINE" | "BOTH";
   description: string | null;
   is_active: boolean;
   created_at: Date;

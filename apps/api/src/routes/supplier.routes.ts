@@ -1,0 +1,20 @@
+import { Router } from "express";
+import { authenticate } from "../middleware/auth.middleware.js";
+import { requirePermission } from "../middleware/require-permission.js";
+import * as controller from "../controllers/purchase.controller.js";
+
+const router = Router();
+router.use(authenticate);
+router.get("/", requirePermission("purchase.view"), controller.listSuppliers);
+router.get("/archived", requirePermission("purchase.view"), controller.listArchivedSuppliers);
+router.post("/", requirePermission("purchase.manage"), controller.createSupplier);
+router.get("/:id", requirePermission("purchase.view"), controller.getSupplier);
+router.put("/:id", requirePermission("purchase.manage"), controller.updateSupplier);
+router.patch("/:id/activate", requirePermission("purchase.manage"), controller.supplierAction("activate"));
+router.patch("/:id/deactivate", requirePermission("purchase.manage"), controller.supplierAction("deactivate"));
+router.patch("/:id/archive", requirePermission("purchase.manage"), controller.supplierAction("archive"));
+router.patch("/:id/restore", requirePermission("purchase.manage"), controller.supplierAction("restore"));
+router.get("/:id/purchases", requirePermission("purchase.view"), controller.supplierHistory("purchases"));
+router.get("/:id/payments", requirePermission("purchase.view"), controller.supplierHistory("payments"));
+router.get("/:id/summary", requirePermission("purchase.view"), controller.getSupplierSummary);
+export default router;

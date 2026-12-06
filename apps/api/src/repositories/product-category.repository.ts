@@ -1,4 +1,5 @@
 import { pool } from "../config/database.js";
+import { withTransaction } from "../utils/with-transaction.js";
 import type {
   ProductCategoryListResult,
   ProductCategoryRow,
@@ -16,6 +17,7 @@ const SELECT_FIELDS = `
   p.name AS parent_name,
   c.code,
   c.name,
+  c.product_type,
   c.description,
   c.is_active,
   c.created_at,
@@ -26,10 +28,11 @@ const SELECT_FIELDS = `
 export async function createProductCategory(
   input: CreateProductCategoryInput
 ): Promise<ProductCategoryRow> {
-  const result = await pool.query<ProductCategoryRow>(
+  const id = await withTransaction(async client => {
+  const result = await client.query<ProductCategoryRow>(
     `INSERT INTO product_categories
-       (department_id, parent_id, code, name, description)
-     VALUES ($1, $2, $3, $4, $5)
+       (department_id, parent_id, code, name, description, product_type)
+     VALUES ($1, $2, $3, $4, $5, $6)
      RETURNING
        id, department_id, parent_id, code, name, description,
        is_active, created_at, updated_at, deleted_at`,
@@ -39,10 +42,15 @@ export async function createProductCategory(
       input.code ?? null,
       input.name,
       input.description ?? null,
+      input.product_type ?? "BOTH",
     ]
   );
-
-  const category = await findProductCategoryById(result.rows[0]!.id);
+  for (const attribute of input.attributes) {
+    await client.query(`INSERT INTO product_attribute_definitions (category_id, name, data_type, unit_label, is_required) VALUES ($1,$2,$3,$4,$5)`, [result.rows[0]!.id, attribute.name, attribute.data_type, attribute.unit_label ?? null, attribute.is_required]);
+  }
+  return result.rows[0]!.id;
+  });
+  const category = await findProductCategoryById(id);
   return category!;
 }
 
@@ -185,6 +193,10 @@ export async function updateProductCategory(
   id: string,
   input: UpdateProductCategoryInput
 ): Promise<ProductCategoryRow | null> {
+  if (input.product_type && input.product_type !== "BOTH") {
+    const conflict = await pool.query<{exists:boolean}>(`SELECT EXISTS (SELECT 1 FROM products p WHERE p.category_id=$1 AND p.deleted_at IS NULL AND (EXISTS (SELECT 1 FROM product_variants v JOIN medicines m ON m.product_variant_id=v.id WHERE v.product_id=p.id) <> ($2 = 'MEDICINE'))) AS exists`, [id,input.product_type]);
+    if (conflict.rows[0]?.exists) throw new Error("CATEGORY_PRODUCT_TYPE_IN_USE");
+  }
   const result = await pool.query(
     `UPDATE product_categories
      SET
@@ -201,6 +213,7 @@ export async function updateProductCategory(
          WHEN $7::boolean THEN $8
          ELSE description
        END,
+       product_type = COALESCE($9, product_type),
        updated_at = NOW()
      WHERE id = $1 AND deleted_at IS NULL
      RETURNING id`,
@@ -213,6 +226,7 @@ export async function updateProductCategory(
       input.name ?? null,
       Object.hasOwn(input, "description"),
       input.description ?? null,
+      input.product_type ?? null,
     ]
   );
 

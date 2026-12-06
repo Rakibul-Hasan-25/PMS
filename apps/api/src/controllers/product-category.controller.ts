@@ -20,6 +20,7 @@ function handleError(res: Response, error: unknown) {
         status: 409,
         message: "This category is referenced by another record and cannot be archived.",
       },
+      CATEGORY_PRODUCT_TYPE_IN_USE: { status: 409, message: "This category contains products of another type. Choose both types or move those products first." },
       PRODUCT_CATEGORY_DEPARTMENT_NOT_FOUND: {
         status: 404,
         message: "The selected department was not found.",
