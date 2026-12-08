@@ -8,7 +8,7 @@ export interface StarterMedicine { brand:string; generic:string; strength:string
 // references them. User accounts, suppliers, customers, locations and audit logs
 // are intentionally outside the reset.
 const tables = [
-    "sale_due_payments","pos_sale_return_allocations","pos_sale_return_lines","pos_sale_returns","pos_checkout_commands","customer_credit_applications","customer_credit_entries","sale_payments","sales_return_item_serials","sales_return_items","sales_returns","sale_item_serials","sale_item_allocations","sale_items","sales",
+    "sale_due_payment_reversals","sale_due_payments","pos_sale_return_allocations","pos_sale_return_lines","pos_sale_returns","pos_checkout_commands","customer_credit_applications","customer_credit_entries","sale_payments","sales_return_item_serials","sales_return_items","sales_returns","sale_item_serials","sale_item_allocations","sale_items","sales",
   "purchase_payments","purchase_return_items","purchase_returns","purchase_item_serials","inventory_serial_costs","inventory_movement_costs","purchase_items","purchases",
   "inventory_opening_stock_commands","inventory_serial_reconciliations","serial_stock_count_items","serial_stock_count_variants","serial_stock_counts",
   "stock_count_items","stock_counts","inventory_adjustment_items","inventory_adjustments","stock_movements","stock_transfer_items","stock_transfers",

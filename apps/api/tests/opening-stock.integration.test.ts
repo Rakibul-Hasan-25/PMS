@@ -302,19 +302,25 @@ test("checkout records discount and split payments with correct change", {skip: 
 test("sale returns preserve batches, discounts, idempotency and serial resale", {skip: !enabled}, async () => {
   const {checkoutSale}=await import("../src/services/sales-checkout.service.js");
   const {postSaleReturn}=await import("../src/services/sales-return.service.js");
+  const creditCustomer=(await pool.query("INSERT INTO customers(full_name) VALUES('Return credit customer') RETURNING id")).rows[0].id;
   const sale=await checkoutSale({idempotency_key:randomUUID(),location_id:location,discount_amount:"1",items:[{product_variant_id:batchVariant,unit_id:unit,quantity:"2",expected_unit_price:"15.25"}],payments:[{method:"CASH",amount:"30"}]},user);
   const line=(await pool.query("SELECT id FROM sale_items WHERE sale_id=$1",[sale.id])).rows[0].id;
   const allocation=(await pool.query("SELECT id,batch_id FROM sale_item_allocations WHERE sale_item_id=$1",[line])).rows[0];
-  const request={idempotency_key:randomUUID(),reason:"Unopened product",settlement_method:"CASH_REFUND" as const,items:[{sale_item_id:line,disposition:"RESTOCK" as const,allocations:[{allocation_id:allocation.id,base_quantity:"1"}]}]};
+  const request={idempotency_key:randomUUID(),reason:"Unopened product",settlement_method:"CUSTOMER_CREDIT" as const,credit_customer_id:creditCustomer,items:[{sale_item_id:line,disposition:"RESTOCK" as const,allocations:[{allocation_id:allocation.id,base_quantity:"1"}]}]};
+  const {credit_customer_id:ignoredCustomer,...anonymousReturn}=request;void ignoredCustomer;
+  await assert.rejects(postSaleReturn(sale.id,{...anonymousReturn,idempotency_key:randomUUID()},user),/Select a customer/);
   await assert.rejects(postSaleReturn(sale.id,{...request,idempotency_key:randomUUID(),items:[{...request.items[0]!,allocations:[{allocation_id:allocation.id,base_quantity:"0.5"}]}]},user),/exceeds/);
+  const preview=await postSaleReturn(sale.id,request,user,true);assert.equal(preview.preview,true);assert.equal(Number(preview.credit_amount),14.75);
+  assert.equal((await pool.query("SELECT count(*)::int AS count FROM pos_sale_returns WHERE sale_id=$1",[sale.id])).rows[0].count,0);
+  await assert.rejects(postSaleReturn(sale.id,{...request,expected_credit_amount:"14",expected_due_reduction:"0"},user),/amounts changed/);
   const ret=await postSaleReturn(sale.id,request,user);assert.equal((await postSaleReturn(sale.id,request,user)).replayed,true);
-  assert.equal(Number((await pool.query("SELECT refund_amount FROM pos_sale_returns WHERE id=$1",[ret.id])).rows[0].refund_amount),14.75);
+  assert.equal(Number((await pool.query("SELECT credit_amount FROM pos_sale_returns WHERE id=$1",[ret.id])).rows[0].credit_amount),14.75);
   const other=await postSaleReturn(sale.id,{...request,idempotency_key:randomUUID()},user);
-  assert.equal(Number((await pool.query("SELECT refund_amount FROM pos_sale_returns WHERE id=$1",[other.id])).rows[0].refund_amount),14.75);
+  assert.equal(Number((await pool.query("SELECT credit_amount FROM pos_sale_returns WHERE id=$1",[other.id])).rows[0].credit_amount),14.75);
   await assert.rejects(postSaleReturn(sale.id,{...request,idempotency_key:randomUUID()},user),/exceeds/);
   const serial=(await pool.query("SELECT id FROM inventory_serials WHERE serial_number='PURCHASE-SERIAL'")).rows[0].id;
   const serialLine=(await pool.query("SELECT i.id,i.sale_id,a.id AS allocation_id FROM sale_items i JOIN sale_item_serials ss ON ss.sale_item_id=i.id JOIN sale_item_allocations a ON a.sale_item_id=i.id WHERE ss.inventory_serial_id=$1",[serial])).rows[0];
-  await postSaleReturn(serialLine.sale_id,{idempotency_key:randomUUID(),reason:"Device returned",settlement_method:"CASH_REFUND",items:[{sale_item_id:serialLine.id,disposition:"RESTOCK",allocations:[{allocation_id:serialLine.allocation_id,base_quantity:"1"}]}]},user);
+  await postSaleReturn(serialLine.sale_id,{idempotency_key:randomUUID(),reason:"Device returned",settlement_method:"CUSTOMER_CREDIT",credit_customer_id:creditCustomer,items:[{sale_item_id:serialLine.id,disposition:"RESTOCK",allocations:[{allocation_id:serialLine.allocation_id,base_quantity:"1"}]}]},user);
   assert.equal((await pool.query("SELECT serial_status FROM inventory_serials WHERE id=$1",[serial])).rows[0].serial_status,"AVAILABLE");
   await checkoutSale({idempotency_key:randomUUID(),location_id:location,items:[{product_variant_id:serialVariant,unit_id:unit,quantity:"1",expected_unit_price:"30",serial_ids:[serial]}],payments:[{method:"CASH",amount:"30"}]},user);
   assert.equal((await pool.query("SELECT serial_status FROM inventory_serials WHERE id=$1",[serial])).rows[0].serial_status,"SOLD");
@@ -322,23 +328,27 @@ test("sale returns preserve batches, discounts, idempotency and serial resale", 
 
 test("concurrent returns cannot refund a sold quantity twice", {skip: !enabled}, async () => {
   const {checkoutSale}=await import("../src/services/sales-checkout.service.js");const {postSaleReturn}=await import("../src/services/sales-return.service.js");
+  const creditCustomer=(await pool.query("INSERT INTO customers(full_name) VALUES('Concurrent credit customer') RETURNING id")).rows[0].id;
   const sale=await checkoutSale({idempotency_key:randomUUID(),location_id:location,items:[{product_variant_id:quantityVariant,unit_id:unit,quantity:"1",expected_unit_price:"10"}],payments:[{method:"CASH",amount:"10"}]},user);
   const row=(await pool.query("SELECT i.id AS item_id,a.id AS allocation_id FROM sale_items i JOIN sale_item_allocations a ON a.sale_item_id=i.id WHERE i.sale_id=$1",[sale.id])).rows[0];
-  const request=()=>({idempotency_key:randomUUID(),reason:"Returned",settlement_method:"CASH_REFUND" as const,items:[{sale_item_id:row.item_id,disposition:"RESTOCK" as const,allocations:[{allocation_id:row.allocation_id,base_quantity:"1"}]}]});
+  const request=()=>({idempotency_key:randomUUID(),reason:"Returned",settlement_method:"CUSTOMER_CREDIT" as const,credit_customer_id:creditCustomer,items:[{sale_item_id:row.item_id,disposition:"RESTOCK" as const,allocations:[{allocation_id:row.allocation_id,base_quantity:"1"}]}]});
   const results=await Promise.allSettled([postSaleReturn(sale.id,request(),user),postSaleReturn(sale.id,request(),user)]);
   assert.equal(results.filter(r=>r.status==="fulfilled").length,1);assert.equal(results.filter(r=>r.status==="rejected").length,1);
-  assert.equal(Number((await pool.query("SELECT sum(refund_amount) AS total FROM pos_sale_returns WHERE sale_id=$1",[sale.id])).rows[0].total),10);
+  assert.equal(Number((await pool.query("SELECT sum(credit_amount) AS total FROM pos_sale_returns WHERE sale_id=$1",[sale.id])).rows[0].total),10);
 });
 
 test("customer dues record collections and returns reduce balance before cash", {skip: !enabled}, async () => {
-  const {checkoutSale}=await import("../src/services/sales-checkout.service.js");const {collectDue}=await import("../src/services/sales-due.service.js");const {postSaleReturn}=await import("../src/services/sales-return.service.js");
+  const {checkoutSale}=await import("../src/services/sales-checkout.service.js");const {collectDue,reverseDuePayment}=await import("../src/services/sales-due.service.js");const {postSaleReturn}=await import("../src/services/sales-return.service.js");
   const customer=(await pool.query("INSERT INTO customers(full_name) VALUES('Due test customer') RETURNING id")).rows[0].id;
   const request={idempotency_key:randomUUID(),location_id:location,customer_id:customer,allow_due:true,items:[{product_variant_id:quantityVariant,unit_id:unit,quantity:"3",expected_unit_price:"10"}],payments:[{method:"CASH" as const,amount:"5"}]};
   const sale=await checkoutSale(request,user);
-  const collect={idempotency_key:randomUUID(),method:"CASH" as const,amount:"5"};const payment=await collectDue(sale.id,collect,user);
+  const collect={idempotency_key:randomUUID(),method:"CASH" as const,amount:"5",cash_received:"7"};const payment=await collectDue(sale.id,collect,user);
+  const tender=(await pool.query("SELECT cash_received::text,cash_change::text FROM sale_due_payments WHERE id=$1",[payment.id])).rows[0];assert.equal(Number(tender.cash_received),7);assert.equal(Number(tender.cash_change),2);
+  await assert.rejects(collectDue(sale.id,{...collect,idempotency_key:randomUUID(),cash_received:"4"},user),/cannot be less/);
   assert.equal((await collectDue(sale.id,collect,user)).id,payment.id);
   const item=(await pool.query("SELECT i.id,a.id AS allocation_id FROM sale_items i JOIN sale_item_allocations a ON a.sale_item_id=i.id WHERE i.sale_id=$1",[sale.id])).rows[0];
-  const ret=await postSaleReturn(sale.id,{idempotency_key:randomUUID(),reason:"One returned",settlement_method:"CASH_REFUND",items:[{sale_item_id:item.id,disposition:"RESTOCK",allocations:[{allocation_id:item.allocation_id,base_quantity:"1"}]}]},user);
+  const ret=await postSaleReturn(sale.id,{idempotency_key:randomUUID(),reason:"One returned",settlement_method:"CUSTOMER_CREDIT",items:[{sale_item_id:item.id,disposition:"RESTOCK",allocations:[{allocation_id:item.allocation_id,base_quantity:"1"}]}]},user);
+  await assert.rejects(reverseDuePayment(sale.id,payment.id,{idempotency_key:randomUUID(),reason:"Wrong amount"},user),/manual review/);
   const row=(await pool.query("SELECT refund_amount,due_reduction FROM pos_sale_returns WHERE id=$1",[ret.id])).rows[0];assert.equal(Number(row.refund_amount),0);assert.equal(Number(row.due_reduction),10);
   await assert.rejects(collectDue(sale.id,{...collect,idempotency_key:randomUUID(),amount:"11"},user),/exceeds/);
   const concurrent=await Promise.allSettled([collectDue(sale.id,{...collect,idempotency_key:randomUUID(),amount:"6"},user),collectDue(sale.id,{...collect,idempotency_key:randomUUID(),amount:"6"},user)]);
@@ -349,8 +359,36 @@ test("customer dues record collections and returns reduce balance before cash", 
   await assert.rejects(checkoutSale({...request,idempotency_key:randomUUID(),customer_id:null},user),/registered customer/);
   const mixed=await checkoutSale({...request,idempotency_key:randomUUID(),items:[{...request.items[0]!,quantity:"1"}]},user);
   const mixedItem=(await pool.query("SELECT i.id,a.id AS allocation_id FROM sale_items i JOIN sale_item_allocations a ON a.sale_item_id=i.id WHERE i.sale_id=$1",[mixed.id])).rows[0];
-  const mixedReturn=await postSaleReturn(mixed.id,{idempotency_key:randomUUID(),reason:"Returned",settlement_method:"CASH_REFUND",items:[{sale_item_id:mixedItem.id,disposition:"RESTOCK",allocations:[{allocation_id:mixedItem.allocation_id,base_quantity:"1"}]}]},user);
-  const mixedAmounts=(await pool.query("SELECT due_reduction,refund_amount FROM pos_sale_returns WHERE id=$1",[mixedReturn.id])).rows[0];assert.equal(Number(mixedAmounts.due_reduction),5);assert.equal(Number(mixedAmounts.refund_amount),5);
+  const mixedReturn=await postSaleReturn(mixed.id,{idempotency_key:randomUUID(),reason:"Returned",settlement_method:"CUSTOMER_CREDIT",items:[{sale_item_id:mixedItem.id,disposition:"RESTOCK",allocations:[{allocation_id:mixedItem.allocation_id,base_quantity:"1"}]}]},user);
+  const mixedAmounts=(await pool.query("SELECT due_reduction,credit_amount,refund_amount FROM pos_sale_returns WHERE id=$1",[mixedReturn.id])).rows[0];assert.equal(Number(mixedAmounts.due_reduction),5);assert.equal(Number(mixedAmounts.credit_amount),5);assert.equal(Number(mixedAmounts.refund_amount),0);
+  assert.equal(Number((await pool.query("SELECT available_credit FROM customer_credit_balances WHERE customer_id=$1",[customer])).rows[0].available_credit),5);
+  const creditSale=()=>({idempotency_key:randomUUID(),location_id:location,customer_id:customer,credit_amount:"5",items:[{product_variant_id:quantityVariant,unit_id:unit,quantity:"1",expected_unit_price:"10"}],payments:[{method:"CASH" as const,amount:"5"}]});
+  const uses=await Promise.allSettled([checkoutSale(creditSale(),user),checkoutSale(creditSale(),user)]);
+  assert.equal(uses.filter(v=>v.status==="fulfilled").length,1);assert.equal(uses.filter(v=>v.status==="rejected").length,1);
+  assert.equal(Number((await pool.query("SELECT available_credit FROM customer_credit_balances WHERE customer_id=$1",[customer])).rows[0].available_credit),0);
+});
+
+test("due payment correction restores balance once and blocks returned invoices", {skip: !enabled}, async () => {
+  const {checkoutSale}=await import("../src/services/sales-checkout.service.js");const {collectDue,reverseDuePayment}=await import("../src/services/sales-due.service.js");
+  const customer=(await pool.query("INSERT INTO customers(full_name) VALUES('Correction customer') RETURNING id")).rows[0].id;
+  const sale=await checkoutSale({idempotency_key:randomUUID(),location_id:location,customer_id:customer,allow_due:true,items:[{product_variant_id:quantityVariant,unit_id:unit,quantity:"1",expected_unit_price:"10"}],payments:[]},user);
+  const payment=await collectDue(sale.id,{idempotency_key:randomUUID(),method:"CASH",amount:"5"},user);
+  const correction={idempotency_key:randomUUID(),reason:"Wrong amount recorded"};
+  const reversal=await reverseDuePayment(sale.id,payment.id,correction,user);assert.equal((await reverseDuePayment(sale.id,payment.id,correction,user)).id,reversal.id);
+  await assert.rejects(reverseDuePayment(sale.id,payment.id,{...correction,idempotency_key:randomUUID()},user),/already been reversed/);
+  await collectDue(sale.id,{idempotency_key:randomUUID(),method:"CASH",amount:"10"},user);
+  const count=(await pool.query("SELECT count(*)::int AS count FROM sale_due_payment_reversals WHERE payment_id=$1",[payment.id])).rows[0].count;assert.equal(count,1);
+});
+
+test("return policy blocks invoices past the configured window", {skip: !enabled}, async () => {
+  const {postSaleReturn}=await import("../src/services/sales-return.service.js");
+  const id=randomUUID(),customer=(await pool.query("INSERT INTO customers(full_name) VALUES('Policy customer') RETURNING id")).rows[0].id;
+  await pool.query("INSERT INTO sales(id,invoice_number,location_id,customer_id,status,created_by,posted_by,posted_at,sale_date) VALUES($1,$2,$3,$4,'POSTED',$5,$5,NOW()-interval '9 days',NOW()-interval '9 days')",[id,`POLICY-${id}`,location,customer,user]);
+  const input={idempotency_key:randomUUID(),reason:"Return",settlement_method:"CUSTOMER_CREDIT" as const,items:[{sale_item_id:randomUUID(),disposition:"RESTOCK" as const,allocations:[{allocation_id:randomUUID(),base_quantity:"1"}]}]};
+  await assert.rejects(postSaleReturn(id,input,user),/return window.*expired/);
+  await pool.query("UPDATE pos_settings SET return_window_days=10 WHERE singleton");
+  await assert.rejects(postSaleReturn(id,input,user),/does not belong/);
+  await pool.query("UPDATE pos_settings SET return_window_days=7 WHERE singleton");
 });
 
 test("catalog reset seeds 1,000 medicines atomically and preserves unrelated data", {skip: !enabled, timeout: 180000}, async () => {
