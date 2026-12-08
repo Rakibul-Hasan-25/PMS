@@ -32,6 +32,7 @@ import MasterDataQuickAddDialog, {
 } from "@/components/forms/master-data-quick-add-dialog";
 
 import SearchableSelect from "@/components/forms/searchable-select";
+import UnitSearchSelect from "@/components/forms/unit-search-select";
 import CategoryAttributeManager from "@/components/forms/category-attribute-manager";
 import { ProductCombinedEditor, type CombinedEditorHandle } from "@/components/forms/product-combined-editor";
 
@@ -348,7 +349,7 @@ function ProductFormDialogContent({
     () =>
       masterData.units.map((unit) => ({
         value: unit.id,
-        label: `${unit.name}${unit.symbol ? ` (${unit.symbol})` : ""}`,
+        label: `${unit.name} (${unit.code}${unit.symbol && unit.symbol.toLowerCase() !== unit.code.toLowerCase() ? `, ${unit.symbol}` : ""})`,
       })),
     [masterData.units],
   );
@@ -1217,7 +1218,7 @@ function ProductFormDialogContent({
                   </section>
                 )}
 
-                {isEditing && product?.variants && <ProductCombinedEditor ref={combinedEditorRef} variants={product.variants} units={masterData.units} definitions={masterData.attributes} categoryId={categoryId} masters={masterData} />}
+                {isEditing && product?.variants && <ProductCombinedEditor ref={combinedEditorRef} variants={product.variants} units={masterData.units} definitions={masterData.attributes} categoryId={categoryId} masters={masterData} onAttributeCreated={attribute=>setMasterData(previous=>({...previous,attributes:[...previous.attributes.filter(item=>item.id!==attribute.id),attribute]}))} />}
 
                 {/* CREATE-ONLY SECTIONS */}
 
@@ -1343,9 +1344,10 @@ function ProductFormDialogContent({
 
                           <div className="flex gap-2">
                             <div className="min-w-0 flex-1">
-                              <SearchableSelect
+                              <UnitSearchSelect
                                 options={baseUnitOptions}
                                 value={baseUnitId}
+                                label="Base unit"
                                 onChange={(value) => {
                                   setBaseUnitId(value);
 
@@ -1353,8 +1355,6 @@ function ProductFormDialogContent({
                                     setExtraUnitId("");
                                   }
                                 }}
-                                placeholder="Select base unit"
-                                searchPlaceholder="Search units..."
                               />
                             </div>
 
@@ -1379,23 +1379,13 @@ function ProductFormDialogContent({
                             <label className={labelClass}>Unit</label>
 
                             <div className="flex gap-2">
-                              <select
+                              <UnitSearchSelect
                                 value={extraUnitId}
-                                onChange={(event) =>
-                                  setExtraUnitId(event.target.value)
-                                }
-                                className={`${inputClass} min-w-0 flex-1`}
-                              >
-                                <option value="">No additional unit</option>
-                                {masterData.units
-                                  .filter((unit) => unit.id !== baseUnitId)
-                                  .map((unit) => (
-                                    <option key={unit.id} value={unit.id}>
-                                      {unit.name}
-                                      {unit.symbol ? ` (${unit.symbol})` : ""}
-                                    </option>
-                                  ))}
-                              </select>
+                                onChange={setExtraUnitId}
+                                options={baseUnitOptions.filter(unit => unit.value !== baseUnitId)}
+                                label="Additional unit"
+                                allowClear
+                              />
 
                               {quickAddButton("extraUnit")}
                             </div>
@@ -1455,7 +1445,7 @@ function ProductFormDialogContent({
                         </p>
                         {moreUnits.map((unit, index) => (
                           <div key={index} className="mt-3 flex flex-wrap items-end gap-3">
-                            <label className="min-w-40 flex-1 text-sm">Additional unit<select className={inputClass} value={unit.unitId} onChange={event => setMoreUnits(rows => rows.map((row, i) => i === index ? {...row, unitId:event.target.value} : row))}><option value="">Select unit</option>{masterData.units.filter(option => option.id !== baseUnitId).map(option => <option key={option.id} value={option.id}>{option.name}</option>)}</select></label>
+                            <div className="min-w-40 flex-1 text-sm"><span>Additional unit</span><div className="mt-1"><UnitSearchSelect value={unit.unitId} onChange={value => setMoreUnits(rows => rows.map((row, i) => i === index ? {...row, unitId:value} : row))} options={baseUnitOptions.filter(option => option.value !== baseUnitId)} label="Additional unit" /></div></div>
                             <label className="min-w-40 flex-1 text-sm">Base units per unit<input className={inputClass} type="number" min="0.00000001" step="any" value={unit.factor} onChange={event => setMoreUnits(rows => rows.map((row, i) => i === index ? {...row, factor:event.target.value} : row))}/></label>
                             <div className="flex h-10 items-center gap-4">
                               <label className="inline-flex items-center gap-2 whitespace-nowrap text-sm"><input type="checkbox" checked={unit.purchase} onChange={event => setMoreUnits(rows => rows.map((row, i) => i === index ? {...row, purchase:event.target.checked} : row))}/> Purchase</label>

@@ -862,12 +862,14 @@ async function getProductDetailsWithClient(
   }
 
   const variantsResult = await client.query<ProductVariantDetail>(
-    `SELECT id, product_id, variant_name, sku_code, tracking_policy,
-            is_active, created_at, updated_at, deleted_at, base_unit_id
-     FROM product_variants
-     WHERE product_id = $1
-       ${includeArchived ? "" : "AND deleted_at IS NULL"}
-     ORDER BY created_at ASC`,
+    `SELECT v.id, v.product_id, v.variant_name, v.sku_code, v.tracking_policy,
+            v.is_active, v.created_at, v.updated_at, v.deleted_at, v.base_unit_id,
+            CASE WHEN price.base_unit_id=v.base_unit_id THEN price.price_per_base_unit::text ELSE NULL END AS selling_price_per_base_unit
+     FROM product_variants v
+     LEFT JOIN product_variant_selling_prices price ON price.product_variant_id=v.id
+     WHERE v.product_id = $1
+       ${includeArchived ? "" : "AND v.deleted_at IS NULL"}
+     ORDER BY v.created_at ASC`,
     [id],
   );
 
@@ -892,9 +894,12 @@ async function getProductDetailsWithClient(
               u.code, u.name, u.symbol,
               pvu.conversion_factor,
               pvu.is_purchase_unit,
-              pvu.is_sale_unit
+              pvu.is_sale_unit,
+              CASE WHEN price.base_unit_id=v.base_unit_id THEN round(price.price_per_base_unit*pvu.conversion_factor,4)::text ELSE NULL END AS calculated_selling_price
        FROM product_variant_units pvu
        JOIN units u ON u.id = pvu.unit_id
+       JOIN product_variants v ON v.id=pvu.product_variant_id
+       LEFT JOIN product_variant_selling_prices price ON price.product_variant_id=v.id
        WHERE pvu.product_variant_id = ANY($1::uuid[])
        ORDER BY u.name`,
       [variantIds],

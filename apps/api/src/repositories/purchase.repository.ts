@@ -5,6 +5,7 @@ import type { PoolClient } from "pg";
 import { pool } from "../config/database.js";
 import { withTransaction } from "../utils/with-transaction.js";
 import { createAuditLog } from "../services/audit-log.service.js";
+import { setBaseSellingPrice } from "../services/product-selling-price.service.js";
 
 import type {
   SupplierInput,
@@ -378,6 +379,7 @@ export async function create(
           quantity,
           conversion_factor,
           unit_cost,
+          selling_price,
           discount_amount,
           tax_amount,
           batch_number,
@@ -392,7 +394,7 @@ export async function create(
           $1,$2,$3,$4,
           $5,$6,$7,$8,
           $9,$10,$11,$12,
-          $13,$14,$15,$16
+          $13,$14,$15,$16,$17
         )
         RETURNING id
         `,
@@ -404,6 +406,7 @@ export async function create(
           item.quantity,
           unit.conversion_factor,
           item.unit_cost,
+          item.selling_price ?? null,
           item.discount_amount,
           item.tax_amount,
           item.batch_number ?? null,
@@ -604,6 +607,17 @@ export async function list(
 // CANCEL PURCHASE
 // ======================================================
 
+export async function updateDraftSellingPrice(id:string,itemId:string,price:string,user:string){
+  await withTransaction(async client=>{
+    const purchase=await header(client,id);if(purchase.status!=="DRAFT")throw Error("PURCHASE_INVALID_STATUS");
+    const old=await client.query<{selling_price:string|null}>("SELECT selling_price::text FROM purchase_items WHERE id=$1 AND purchase_id=$2 FOR UPDATE",[itemId,id]);
+    if(!old.rowCount)throw Error("PURCHASE_ITEM_NOT_FOUND");
+    await client.query("UPDATE purchase_items SET selling_price=$3,updated_at=NOW() WHERE id=$1 AND purchase_id=$2",[itemId,id,price]);
+    await createAuditLog(client,{tableName:"purchase_items",recordId:itemId,action:"UPDATE",performedBy:user,oldValues:old.rows[0] ?? null,newValues:{selling_price:price}});
+  });
+  return get(id);
+}
+
 export async function cancel(
   id: string,
   user: string,
@@ -692,6 +706,8 @@ export async function receive(
       conversion_factor: string;
       base_quantity: string;
       unit_cost: string;
+      selling_price: string | null;
+      base_unit_id: string | null;
       batch_number: string | null;
       manufacture_date: Date | null;
       expiry_date: Date | null;
@@ -701,7 +717,8 @@ export async function receive(
       `
       SELECT
         i.*,
-        v.tracking_policy
+        v.tracking_policy,
+        v.base_unit_id
 
       FROM purchase_items i
 
@@ -748,6 +765,22 @@ export async function receive(
       items.rowCount !== expected.rows[0]?.total
     ) {
       throw Error("PURCHASE_ITEM_UNAVAILABLE");
+    }
+
+    const priceCheck=await c.query<{missing:boolean;conflicting:boolean;too_small:boolean}>(`SELECT
+      EXISTS(SELECT 1 FROM purchase_items WHERE purchase_id=$1 AND (selling_price IS NULL OR selling_price<=0)) AS missing,
+      EXISTS(SELECT 1 FROM purchase_items WHERE purchase_id=$1 AND selling_price>0 AND round(selling_price/conversion_factor,12)<=0) AS too_small,
+      EXISTS(SELECT 1 FROM purchase_items WHERE purchase_id=$1 AND selling_price>0 GROUP BY product_variant_id HAVING count(DISTINCT round(selling_price/conversion_factor,12))>1) AS conflicting`,[id]);
+    if(priceCheck.rows[0]?.missing)throw Error("PURCHASE_SELLING_PRICE_REQUIRED");
+    if(priceCheck.rows[0]?.too_small)throw Error("PURCHASE_SELLING_PRICE_TOO_SMALL");
+    if(priceCheck.rows[0]?.conflicting)throw Error("PURCHASE_SELLING_PRICE_CONFLICT");
+    const pricedVariants=new Set<string>();
+    for(const item of items.rows){
+      if(pricedVariants.has(item.product_variant_id))continue;
+      if(!item.base_unit_id||!item.selling_price)throw Error("PURCHASE_SELLING_PRICE_REQUIRED");
+      const price=await c.query<{price:string}>("SELECT round($1::numeric/$2::numeric,12)::text AS price",[item.selling_price,item.conversion_factor]);
+      await setBaseSellingPrice(c,item.product_variant_id,item.base_unit_id,price.rows[0]!.price,user,`purchase:${id}`);
+      pricedVariants.add(item.product_variant_id);
     }
 
     // Retrieve acquisition costs using PostgreSQL.

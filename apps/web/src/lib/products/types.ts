@@ -145,6 +145,7 @@ export interface ProductVariant {
   updated_at: string;
   deleted_at: string | null;
   base_unit_id: string | null;
+  selling_price_per_base_unit?: string | null;
 
   units: ProductVariantUnit[];
   attributes: ProductVariantAttribute[];

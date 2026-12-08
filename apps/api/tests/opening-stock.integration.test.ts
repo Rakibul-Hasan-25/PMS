@@ -49,6 +49,18 @@ before(async () => {
 });
 after(async () => { await pool.end(); if (enabled) await (await import("../src/config/database.js")).pool.end(); });
 
+test("POS defaults to an active outlet", {skip: !enabled}, async () => {
+  const result=await pool.query("SELECT l.name,l.is_active,l.deleted_at FROM pos_settings s JOIN inventory_locations l ON l.id=s.selling_location_id WHERE s.singleton");
+  assert.equal(result.rows[0].name,"Outlet");
+  assert.equal(result.rows[0].is_active,true);
+  assert.equal(result.rows[0].deleted_at,null);
+});
+
+test("staff and pharmacists can create customers and collect payments without default due-sale permission", {skip: !enabled}, async () => {
+  const result=await pool.query<{role:string;permission:string}>(`SELECT r.code AS role,p.code AS permission FROM roles r JOIN role_permissions rp ON rp.role_id=r.id JOIN permissions p ON p.id=rp.permission_id WHERE r.code IN ('STAFF','PHARMACIST') AND p.code IN ('sales.customer.manage','sales.due.collect','sales.due.create') ORDER BY r.code,p.code`);
+  assert.deepEqual(result.rows,[{role:"PHARMACIST",permission:"sales.customer.manage"},{role:"PHARMACIST",permission:"sales.due.collect"},{role:"STAFF",permission:"sales.customer.manage"},{role:"STAFF",permission:"sales.due.collect"}]);
+});
+
 test("category creation saves its variant attribute definitions", {skip: !enabled}, async () => {
   const department=randomUUID();
   await pool.query("INSERT INTO departments(id,code,name) VALUES ($1,$2,$2)",[department,department]);
@@ -201,22 +213,144 @@ test("stock counts detect intervening net-zero movements before posting", {skip:
 test("purchase receiving is atomic and idempotent, including batches and serials", {skip: !enabled}, async () => {
   const supplier=await purchases.saveSupplier(null,{name:"Integration supplier"},user);
   const input=purchaseSchema.parse({supplier_id:supplier.id,location_id:location,items:[
-    {product_variant_id:batchVariant,unit_id:unit,quantity:"5",unit_cost:"10",batch_number:"PURCHASE-LOT",expiry_date:"2030-02-01"},
-    {product_variant_id:serialVariant,unit_id:unit,quantity:"1",unit_cost:"20",serial_numbers:["PURCHASE-SERIAL"]},
+    {product_variant_id:batchVariant,unit_id:unit,quantity:"5",unit_cost:"10",selling_price:"15.25",batch_number:"PURCHASE-LOT",expiry_date:"2030-02-01"},
+    {product_variant_id:serialVariant,unit_id:unit,quantity:"1",unit_cost:"20",selling_price:"30",serial_numbers:["PURCHASE-SERIAL"]},
   ]});
   const draft=await purchases.create(input,user);
+  const draftPrices=await pool.query("SELECT unit_cost::text,selling_price::text FROM purchase_items WHERE purchase_id=$1 ORDER BY line_number",[draft!.id]);
+  assert.equal(draftPrices.rows[0].unit_cost,"10.0000");assert.equal(draftPrices.rows[0].selling_price,"15.2500");assert.equal(draftPrices.rows[1].selling_price,"30.0000");
+  const line=(await pool.query("SELECT id FROM purchase_items WHERE purchase_id=$1 AND line_number=1",[draft!.id])).rows[0];
+  await pool.query("UPDATE purchase_items SET selling_price=NULL WHERE id=$1",[line.id]);
+  await assert.rejects(purchases.receive(draft!.id,user),/PURCHASE_SELLING_PRICE_REQUIRED/);
+  assert.equal((await pool.query("SELECT count(*)::int AS total FROM product_variant_selling_prices WHERE product_variant_id=ANY($1::uuid[])",[[batchVariant,serialVariant]])).rows[0].total,0);
+  await purchases.updateDraftSellingPrice(draft!.id,line.id,"15.25",user);
   await Promise.all([purchases.receive(draft!.id,user),purchases.receive(draft!.id,user)]);
+  const receivedPrice=await pool.query("SELECT selling_price::text FROM purchase_items WHERE purchase_id=$1 AND line_number=1",[draft!.id]);assert.equal(receivedPrice.rows[0].selling_price,"15.2500");
+  const currentPrices=await pool.query("SELECT product_variant_id,price_per_base_unit::text AS price FROM product_variant_selling_prices WHERE product_variant_id=ANY($1::uuid[])",[[batchVariant,serialVariant]]);
+  assert.equal(Number(currentPrices.rows.find(r=>r.product_variant_id===batchVariant).price),15.25);
+  assert.equal(Number(currentPrices.rows.find(r=>r.product_variant_id===serialVariant).price),30);
   const movements=await pool.query("SELECT COUNT(*)::int total FROM stock_movements WHERE reference_type='PURCHASE' AND reference_id=$1",[draft!.id]);
   assert.equal(movements.rows[0].total,2);
   const serial=await pool.query("SELECT serial_status,current_location_id FROM inventory_serials WHERE serial_number='PURCHASE-SERIAL'");
   assert.equal(serial.rows[0].current_location_id,location);
-  const bad=purchaseSchema.parse({supplier_id:supplier.id,location_id:location,items:[{product_variant_id:serialVariant,unit_id:unit,quantity:"1",unit_cost:"20",serial_numbers:["SER-2"]}]});
+  const bad=purchaseSchema.parse({supplier_id:supplier.id,location_id:location,items:[{product_variant_id:serialVariant,unit_id:unit,quantity:"1",unit_cost:"20",selling_price:"40",serial_numbers:["SER-2"]}]});
   const conflict=await purchases.create(bad,user);
   await assert.rejects(purchases.receive(conflict!.id,user));
   const state=await pool.query("SELECT status FROM purchases WHERE id=$1",[conflict!.id]);
   assert.equal(state.rows[0].status,"DRAFT");
   const none=await pool.query("SELECT COUNT(*)::int total FROM stock_movements WHERE reference_type='PURCHASE' AND reference_id=$1",[conflict!.id]);
   assert.equal(none.rows[0].total,0);
+  assert.equal(Number((await pool.query("SELECT price_per_base_unit FROM product_variant_selling_prices WHERE product_variant_id=$1",[serialVariant])).rows[0].price_per_base_unit),30);
+  const box=randomUUID();
+  await pool.query("INSERT INTO units(id,code,name,allows_fraction) VALUES ($1,'INTBOX','Integration Box',false)",[box]);
+  await pool.query("INSERT INTO product_variant_units(product_variant_id,unit_id,conversion_factor) VALUES ($1,$2,10)",[quantityVariant,box]);
+  const boxPurchase=purchaseSchema.parse({supplier_id:supplier.id,location_id:location,items:[{product_variant_id:quantityVariant,unit_id:box,quantity:"1",unit_cost:"75",selling_price:"100"}]});
+  const boxDraft=await purchases.create(boxPurchase,user);
+  await purchases.receive(boxDraft!.id,user);
+  assert.equal(Number((await pool.query("SELECT price_per_base_unit FROM product_variant_selling_prices WHERE product_variant_id=$1",[quantityVariant])).rows[0].price_per_base_unit),10);
+});
+
+test("POS checkout posts once and rolls back when stock or price is invalid", {skip: !enabled}, async () => {
+  const {checkoutSale}=await import("../src/services/sales-checkout.service.js");
+  const request={idempotency_key:randomUUID(),location_id:location,items:[{product_variant_id:quantityVariant,unit_id:unit,quantity:"1",expected_unit_price:"10"}],payments:[{method:"CASH" as const,amount:"20"}]};
+  const before=await pool.query("SELECT on_hand_quantity::text AS quantity FROM inventory_balances WHERE product_variant_id=$1 AND location_id=$2 AND batch_id IS NULL",[quantityVariant,location]);
+  const first=await checkoutSale(request,user);const again=await checkoutSale(request,user);
+  assert.equal(first.id,again.id);assert.equal(again.replayed,true);
+  const saved=await pool.query("SELECT status,grand_total::text,change_amount::text FROM sales WHERE id=$1",[first.id]);
+  assert.equal(saved.rows[0].status,"POSTED");assert.equal(Number(saved.rows[0].grand_total),10);assert.equal(Number(saved.rows[0].change_amount),10);
+  assert.equal(Number((await pool.query("SELECT on_hand_quantity FROM inventory_balances WHERE product_variant_id=$1 AND location_id=$2 AND batch_id IS NULL",[quantityVariant,location])).rows[0].on_hand_quantity),Number(before.rows[0].quantity)-1);
+  await assert.rejects(checkoutSale({...request,idempotency_key:randomUUID(),items:[{...request.items[0]!,quantity:"999999"}]},user),/Insufficient/);
+  await assert.rejects(checkoutSale({...request,idempotency_key:randomUUID(),items:[{...request.items[0]!,expected_unit_price:"1"}]},user),/price changed/);
+  assert.equal((await pool.query("SELECT count(*)::int AS total FROM sales WHERE status='POSTED'")).rows[0].total,1);
+});
+
+test("checkout allocates earliest expiry and records serials", {skip: !enabled}, async () => {
+  const {checkoutSale}=await import("../src/services/sales-checkout.service.js");
+  await record(openingStockSchema.parse({idempotency_key:randomUUID(),product_variant_id:batchVariant,location_id:location,unit_id:unit,quantity:"2",batch:{batch_number:"EARLIEST-POS",expiry_date:"2029-01-01"}}),user);
+  const sale=await checkoutSale({idempotency_key:randomUUID(),location_id:location,items:[{product_variant_id:batchVariant,unit_id:unit,quantity:"3",expected_unit_price:"15.25"}],payments:[{method:"CASH",amount:"45.75"}]},user);
+  const allocations=await pool.query("SELECT b.batch_number,a.base_quantity::text FROM sale_item_allocations a JOIN sale_items i ON i.id=a.sale_item_id JOIN inventory_batches b ON b.id=a.batch_id WHERE i.sale_id=$1 ORDER BY b.expiry_date",[sale.id]);
+  assert.equal(allocations.rows[0].batch_number,"EARLIEST-POS");assert.equal(Number(allocations.rows[0].base_quantity),2);assert.equal(allocations.rows.length,2);
+  const serial=(await pool.query("SELECT id FROM inventory_serials WHERE serial_number='PURCHASE-SERIAL'")).rows[0].id;
+  const device=await checkoutSale({idempotency_key:randomUUID(),location_id:location,items:[{product_variant_id:serialVariant,unit_id:unit,quantity:"1",expected_unit_price:"30",serial_ids:[serial]}],payments:[{method:"CASH",amount:"30"}]},user);
+  assert.equal((await pool.query("SELECT serial_status FROM inventory_serials WHERE id=$1",[serial])).rows[0].serial_status,"SOLD");
+  assert.equal((await pool.query("SELECT count(*)::int AS total FROM sale_item_serials s JOIN sale_items i ON i.id=s.sale_item_id WHERE i.sale_id=$1",[device.id])).rows[0].total,1);
+});
+
+test("concurrent checkouts cannot oversell the last unit", {skip: !enabled}, async () => {
+  const {checkoutSale}=await import("../src/services/sales-checkout.service.js");
+  const variant=randomUUID();
+  await pool.query("INSERT INTO product_variants(id,product_id,variant_name,sku_code,tracking_policy) VALUES($1,$2,'Last unit',($1::uuid)::text,'QUANTITY')",[variant,product]);
+  await pool.query("INSERT INTO product_variant_units(product_variant_id,unit_id,conversion_factor) VALUES($1,$2,1)",[variant,unit]);
+  await pool.query("UPDATE product_variants SET base_unit_id=$2 WHERE id=$1",[variant,unit]);
+  await pool.query("INSERT INTO product_variant_selling_prices(product_variant_id,base_unit_id,price_per_base_unit) VALUES($1,$2,10)",[variant,unit]);
+  await record(openingStockSchema.parse({idempotency_key:randomUUID(),product_variant_id:variant,location_id:location,unit_id:unit,quantity:"1"}),user);
+  const make=()=>({idempotency_key:randomUUID(),location_id:location,items:[{product_variant_id:variant,unit_id:unit,quantity:"1",expected_unit_price:"10"}],payments:[{method:"CASH" as const,amount:"10"}]});
+  const results=await Promise.allSettled([checkoutSale(make(),user),checkoutSale(make(),user)]);
+  assert.equal(results.filter(r=>r.status==="fulfilled").length,1);assert.equal(results.filter(r=>r.status==="rejected").length,1);
+  assert.equal(Number((await pool.query("SELECT on_hand_quantity FROM inventory_balances WHERE product_variant_id=$1 AND location_id=$2",[variant,location])).rows[0].on_hand_quantity),0);
+});
+
+test("checkout records discount and split payments with correct change", {skip: !enabled}, async () => {
+  const {checkoutSale}=await import("../src/services/sales-checkout.service.js");
+  const result=await checkoutSale({idempotency_key:randomUUID(),location_id:location,discount_amount:"1",items:[{product_variant_id:quantityVariant,unit_id:unit,quantity:"1",expected_unit_price:"10"}],payments:[{method:"CARD",amount:"4"},{method:"CASH",amount:"10"}]},user);
+  const s=(await pool.query("SELECT subtotal,discount_amount,grand_total,amount_paid,change_amount FROM sales WHERE id=$1",[result.id])).rows[0];
+  assert.equal(Number(s.subtotal),10);assert.equal(Number(s.discount_amount),1);assert.equal(Number(s.grand_total),9);assert.equal(Number(s.amount_paid),14);assert.equal(Number(s.change_amount),5);
+  assert.equal((await pool.query("SELECT count(*)::int AS total FROM sale_payments WHERE sale_id=$1",[result.id])).rows[0].total,2);
+  await assert.rejects(checkoutSale({idempotency_key:randomUUID(),location_id:location,discount_amount:"11",items:[{product_variant_id:quantityVariant,unit_id:unit,quantity:"1",expected_unit_price:"10"}],payments:[{method:"CASH",amount:"10"}]},user),/Discount cannot exceed/);
+});
+
+test("sale returns preserve batches, discounts, idempotency and serial resale", {skip: !enabled}, async () => {
+  const {checkoutSale}=await import("../src/services/sales-checkout.service.js");
+  const {postSaleReturn}=await import("../src/services/sales-return.service.js");
+  const sale=await checkoutSale({idempotency_key:randomUUID(),location_id:location,discount_amount:"1",items:[{product_variant_id:batchVariant,unit_id:unit,quantity:"2",expected_unit_price:"15.25"}],payments:[{method:"CASH",amount:"30"}]},user);
+  const line=(await pool.query("SELECT id FROM sale_items WHERE sale_id=$1",[sale.id])).rows[0].id;
+  const allocation=(await pool.query("SELECT id,batch_id FROM sale_item_allocations WHERE sale_item_id=$1",[line])).rows[0];
+  const request={idempotency_key:randomUUID(),reason:"Unopened product",settlement_method:"CASH_REFUND" as const,items:[{sale_item_id:line,disposition:"RESTOCK" as const,allocations:[{allocation_id:allocation.id,base_quantity:"1"}]}]};
+  await assert.rejects(postSaleReturn(sale.id,{...request,idempotency_key:randomUUID(),items:[{...request.items[0]!,allocations:[{allocation_id:allocation.id,base_quantity:"0.5"}]}]},user),/exceeds/);
+  const ret=await postSaleReturn(sale.id,request,user);assert.equal((await postSaleReturn(sale.id,request,user)).replayed,true);
+  assert.equal(Number((await pool.query("SELECT refund_amount FROM pos_sale_returns WHERE id=$1",[ret.id])).rows[0].refund_amount),14.75);
+  const other=await postSaleReturn(sale.id,{...request,idempotency_key:randomUUID()},user);
+  assert.equal(Number((await pool.query("SELECT refund_amount FROM pos_sale_returns WHERE id=$1",[other.id])).rows[0].refund_amount),14.75);
+  await assert.rejects(postSaleReturn(sale.id,{...request,idempotency_key:randomUUID()},user),/exceeds/);
+  const serial=(await pool.query("SELECT id FROM inventory_serials WHERE serial_number='PURCHASE-SERIAL'")).rows[0].id;
+  const serialLine=(await pool.query("SELECT i.id,i.sale_id,a.id AS allocation_id FROM sale_items i JOIN sale_item_serials ss ON ss.sale_item_id=i.id JOIN sale_item_allocations a ON a.sale_item_id=i.id WHERE ss.inventory_serial_id=$1",[serial])).rows[0];
+  await postSaleReturn(serialLine.sale_id,{idempotency_key:randomUUID(),reason:"Device returned",settlement_method:"CASH_REFUND",items:[{sale_item_id:serialLine.id,disposition:"RESTOCK",allocations:[{allocation_id:serialLine.allocation_id,base_quantity:"1"}]}]},user);
+  assert.equal((await pool.query("SELECT serial_status FROM inventory_serials WHERE id=$1",[serial])).rows[0].serial_status,"AVAILABLE");
+  await checkoutSale({idempotency_key:randomUUID(),location_id:location,items:[{product_variant_id:serialVariant,unit_id:unit,quantity:"1",expected_unit_price:"30",serial_ids:[serial]}],payments:[{method:"CASH",amount:"30"}]},user);
+  assert.equal((await pool.query("SELECT serial_status FROM inventory_serials WHERE id=$1",[serial])).rows[0].serial_status,"SOLD");
+});
+
+test("concurrent returns cannot refund a sold quantity twice", {skip: !enabled}, async () => {
+  const {checkoutSale}=await import("../src/services/sales-checkout.service.js");const {postSaleReturn}=await import("../src/services/sales-return.service.js");
+  const sale=await checkoutSale({idempotency_key:randomUUID(),location_id:location,items:[{product_variant_id:quantityVariant,unit_id:unit,quantity:"1",expected_unit_price:"10"}],payments:[{method:"CASH",amount:"10"}]},user);
+  const row=(await pool.query("SELECT i.id AS item_id,a.id AS allocation_id FROM sale_items i JOIN sale_item_allocations a ON a.sale_item_id=i.id WHERE i.sale_id=$1",[sale.id])).rows[0];
+  const request=()=>({idempotency_key:randomUUID(),reason:"Returned",settlement_method:"CASH_REFUND" as const,items:[{sale_item_id:row.item_id,disposition:"RESTOCK" as const,allocations:[{allocation_id:row.allocation_id,base_quantity:"1"}]}]});
+  const results=await Promise.allSettled([postSaleReturn(sale.id,request(),user),postSaleReturn(sale.id,request(),user)]);
+  assert.equal(results.filter(r=>r.status==="fulfilled").length,1);assert.equal(results.filter(r=>r.status==="rejected").length,1);
+  assert.equal(Number((await pool.query("SELECT sum(refund_amount) AS total FROM pos_sale_returns WHERE sale_id=$1",[sale.id])).rows[0].total),10);
+});
+
+test("customer dues record collections and returns reduce balance before cash", {skip: !enabled}, async () => {
+  const {checkoutSale}=await import("../src/services/sales-checkout.service.js");const {collectDue}=await import("../src/services/sales-due.service.js");const {postSaleReturn}=await import("../src/services/sales-return.service.js");
+  const customer=(await pool.query("INSERT INTO customers(full_name) VALUES('Due test customer') RETURNING id")).rows[0].id;
+  const request={idempotency_key:randomUUID(),location_id:location,customer_id:customer,allow_due:true,items:[{product_variant_id:quantityVariant,unit_id:unit,quantity:"3",expected_unit_price:"10"}],payments:[{method:"CASH" as const,amount:"5"}]};
+  const sale=await checkoutSale(request,user);
+  const collect={idempotency_key:randomUUID(),method:"CASH" as const,amount:"5"};const payment=await collectDue(sale.id,collect,user);
+  assert.equal((await collectDue(sale.id,collect,user)).id,payment.id);
+  const item=(await pool.query("SELECT i.id,a.id AS allocation_id FROM sale_items i JOIN sale_item_allocations a ON a.sale_item_id=i.id WHERE i.sale_id=$1",[sale.id])).rows[0];
+  const ret=await postSaleReturn(sale.id,{idempotency_key:randomUUID(),reason:"One returned",settlement_method:"CASH_REFUND",items:[{sale_item_id:item.id,disposition:"RESTOCK",allocations:[{allocation_id:item.allocation_id,base_quantity:"1"}]}]},user);
+  const row=(await pool.query("SELECT refund_amount,due_reduction FROM pos_sale_returns WHERE id=$1",[ret.id])).rows[0];assert.equal(Number(row.refund_amount),0);assert.equal(Number(row.due_reduction),10);
+  await assert.rejects(collectDue(sale.id,{...collect,idempotency_key:randomUUID(),amount:"11"},user),/exceeds/);
+  const concurrent=await Promise.allSettled([collectDue(sale.id,{...collect,idempotency_key:randomUUID(),amount:"6"},user),collectDue(sale.id,{...collect,idempotency_key:randomUUID(),amount:"6"},user)]);
+  assert.equal(concurrent.filter(v=>v.status==="fulfilled").length,1);assert.equal(concurrent.filter(v=>v.status==="rejected").length,1);
+  await collectDue(sale.id,{...collect,idempotency_key:randomUUID(),amount:"4"},user);
+  const original=(await pool.query("SELECT amount_paid,grand_total FROM sales WHERE id=$1",[sale.id])).rows[0];assert.equal(Number(original.amount_paid),5);assert.equal(Number(original.grand_total),30);
+  await assert.rejects(collectDue(sale.id,{...collect,idempotency_key:randomUUID(),amount:"1"},user),/settled/);
+  await assert.rejects(checkoutSale({...request,idempotency_key:randomUUID(),customer_id:null},user),/registered customer/);
+  const mixed=await checkoutSale({...request,idempotency_key:randomUUID(),items:[{...request.items[0]!,quantity:"1"}]},user);
+  const mixedItem=(await pool.query("SELECT i.id,a.id AS allocation_id FROM sale_items i JOIN sale_item_allocations a ON a.sale_item_id=i.id WHERE i.sale_id=$1",[mixed.id])).rows[0];
+  const mixedReturn=await postSaleReturn(mixed.id,{idempotency_key:randomUUID(),reason:"Returned",settlement_method:"CASH_REFUND",items:[{sale_item_id:mixedItem.id,disposition:"RESTOCK",allocations:[{allocation_id:mixedItem.allocation_id,base_quantity:"1"}]}]},user);
+  const mixedAmounts=(await pool.query("SELECT due_reduction,refund_amount FROM pos_sale_returns WHERE id=$1",[mixedReturn.id])).rows[0];assert.equal(Number(mixedAmounts.due_reduction),5);assert.equal(Number(mixedAmounts.refund_amount),5);
 });
 
 test("catalog reset seeds 1,000 medicines atomically and preserves unrelated data", {skip: !enabled, timeout: 180000}, async () => {
@@ -231,7 +365,7 @@ test("catalog reset seeds 1,000 medicines atomically and preserves unrelated dat
     assert.equal(Number((await client.query("SELECT count(*) FROM products")).rows[0].count),1000);
     assert.equal(Number((await client.query("SELECT count(*) FROM medicines")).rows[0].count),1000);
     assert.equal(Number((await client.query("SELECT count(*) FROM stock_movements")).rows[0].count),0);
-    assert.equal(Number((await client.query("SELECT count(*) FROM inventory_locations")).rows[0].count),2);
+    assert.equal(Number((await client.query("SELECT count(*) FROM inventory_locations WHERE id=ANY($1::uuid[])",[[location,destination]])).rows[0].count),2);
     const {applyCombinedProductUpdate}=await import("../src/routes/product-combined-update.routes.js");
     const row=(await client.query(`SELECT p.id AS product_id,p.name,p.category_id,p.brand_id,v.id AS variant_id,v.sku_code,v.base_unit_id,m.generic_name_id,m.strength_id,m.dosage_form_id,m.manufacturer_id,m.category_id AS medicine_category_id,b.barcode_value FROM products p JOIN product_variants v ON v.product_id=p.id JOIN medicines m ON m.product_variant_id=v.id JOIN product_barcodes b ON b.product_variant_id=v.id ORDER BY p.name LIMIT 1`)).rows[0];
     const newStrength=(await client.query("INSERT INTO medicine_strengths(name) VALUES ('integration updated strength') RETURNING id")).rows[0].id;

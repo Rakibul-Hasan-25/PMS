@@ -1,11 +1,46 @@
-import React from 'react';
+"use client";
 
-const page = () => {
-    return (
-        <div>
-            
-        </div>
-    );
-};
+import {useEffect,useState} from "react";
+import {inventoryGet,type InventoryRow} from "@/lib/inventory/api";
+import {getApiErrorMessage} from "@/lib/api/handle-api-error";
+import {Input} from "@/components/ui/input";
+import {PosCart} from "@/components/inventory/pos-cart";
+import {SaleReturnForm} from "@/components/inventory/sale-return-form";
+import {DuePaymentForm} from "@/components/inventory/due-payment-form";
+import {CustomerDirectory} from "@/components/inventory/customer-directory";
 
-export default page;
+const str=(v:unknown)=>v==null?"":String(v);
+export default function SalesPage(){
+  const [settings,setSettings]=useState<InventoryRow|null>(null);
+  const [locations,setLocations]=useState<InventoryRow[]>([]);
+  const [location,setLocation]=useState("");
+  const [query,setQuery]=useState("");
+  const [products,setProducts]=useState<InventoryRow[]>([]);
+  const [sales,setSales]=useState<InventoryRow[]>([]);
+  const [receipt,setReceipt]=useState<InventoryRow|null>(null);
+  const [dues,setDues]=useState<InventoryRow[]>([]);
+  const [returnOpen,setReturnOpen]=useState(false);
+  const [salesSearch,setSalesSearch]=useState("");
+  const [page,setPage]=useState(1);
+  const [hasNext,setHasNext]=useState(false);
+  const [from,setFrom]=useState("");const [to,setTo]=useState("");const [report,setReport]=useState<InventoryRow|null>(null);
+  const [error,setError]=useState("");
+  useEffect(()=>{let live=true;Promise.all([inventoryGet("/api/sales/settings"),inventoryGet("/api/sales/locations"),inventoryGet("/api/sales/dues")]).then(([s,l,d])=>{if(!live)return;const value=s.data&&!Array.isArray(s.data)?s.data:null;setSettings(value);setLocation(str(value?.selling_location_id));setLocations(Array.isArray(l.data)?l.data:[]);setDues(Array.isArray(d.data)?d.data:[]);}).catch(e=>{if(live)setError(getApiErrorMessage(e));});return()=>{live=false;};},[]);
+  useEffect(()=>{let live=true;const timer=setTimeout(()=>{inventoryGet("/api/sales",{search:salesSearch,page}).then(r=>{if(live){setSales(Array.isArray(r.data)?r.data:[]);setHasNext(Boolean((r.pagination as unknown as {hasNextPage?:boolean}|undefined)?.hasNextPage));}}).catch(e=>{if(live)setError(getApiErrorMessage(e));});},250);return()=>{live=false;clearTimeout(timer);};},[salesSearch,page]);
+  useEffect(()=>{if(!query.trim()||!location)return;let live=true;const timer=setTimeout(()=>{inventoryGet("/api/sales/products",{search:query.trim(),location_id:location}).then(r=>{if(live)setProducts(Array.isArray(r.data)?r.data:[]);}).catch(e=>{if(live)setError(getApiErrorMessage(e));});},250);return()=>{live=false;clearTimeout(timer);};},[query,location]);
+  async function showSale(id:string){try{const r=await inventoryGet(`/api/sales/${encodeURIComponent(id)}`);setReceipt(r.data&&!Array.isArray(r.data)?r.data:null);setReturnOpen(false);requestAnimationFrame(()=>document.getElementById("sale-receipt")?.scrollIntoView({behavior:"smooth",block:"start"}));const [h,d]=await Promise.all([inventoryGet("/api/sales",{search:salesSearch,page}),inventoryGet("/api/sales/dues")]);setSales(Array.isArray(h.data)?h.data:[]);setDues(Array.isArray(d.data)?d.data:[]);setHasNext(Boolean((h.pagination as unknown as {hasNextPage?:boolean}|undefined)?.hasNextPage));}catch(e){setError(getApiErrorMessage(e));}}
+  async function loadReport(){try{const r=await inventoryGet("/api/sales/reports/summary",{from,to});setReport(r.data&&!Array.isArray(r.data)?r.data:null);setError("");}catch(e){setError(getApiErrorMessage(e));}}
+  return <main className="space-y-6 p-4 md:p-6"><div><h1 className="text-2xl font-bold">Sales and POS</h1><p className="text-sm text-slate-600">Make sales, manage customers and find invoices for returns.</p></div>
+    <nav aria-label="Sales sections" className="flex flex-wrap gap-2">{[["pos","Point of sale"],["invoices","Sales & returns"],["customers","Customers"],["dues","Customer dues"],["reports","Reports"]].map(([href,label])=><a key={href} href={`#${href}`} className="rounded-lg border bg-white px-4 py-2 text-sm font-medium hover:bg-emerald-50">{label}</a>)}</nav>
+    {error&&<p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+    <section className="space-y-3 rounded-xl border bg-white p-5"><h2 className="font-semibold">Selling location</h2><p className="text-sm text-slate-600">The default is selected automatically. Change it here when you need to sell from another location; your choice applies to this session.</p><select aria-label="Selling location" className="min-w-52 rounded-md border p-2" value={location} onChange={e=>{setLocation(e.target.value);setProducts([]);}}><option value="">Select a location</option>{locations.map(l=><option key={str(l.id)} value={str(l.id)}>{str(l.name)}</option>)}</select><p className="text-sm">Default: {str(settings?.selling_location_name)||"Not configured"}</p></section>
+    <section id="pos" className="scroll-mt-5 space-y-3 rounded-xl border bg-white p-5"><h2 className="font-semibold">Point of sale</h2><Input value={query} onChange={e=>{setQuery(e.target.value);setProducts([]);}} placeholder="Search product, generic name, brand, SKU or barcode" /><PosCart key={location} location={location} products={products} onComplete={id=>void showSale(id)} /></section>
+    {receipt&&<section id="sale-receipt" className="scroll-mt-5 space-y-3 rounded-xl border bg-white p-5"><div className="flex justify-between"><h2 className="font-semibold">Receipt {str(receipt.invoice_number)}</h2><button type="button" onClick={()=>window.print()} className="text-sm text-emerald-700">Print</button></div><p className="text-sm">Location: {str(receipt.location_name)} · {str(receipt.sale_date)}</p>{Array.isArray(receipt.items)&&receipt.items.map((item:InventoryRow)=><div key={str(item.id)} className="flex justify-between text-sm"><span>{str(item.product_name)} {str(item.variant_name)} — {str(item.quantity)} {str(item.unit_name)} × ৳{str(item.unit_price)}</span><span>৳{str(item.line_total)}</span></div>)}<p className="text-sm">Subtotal: ৳{str(receipt.subtotal)} · Discount: ৳{str(receipt.discount_amount)}</p><p className="font-semibold">Total: ৳{str(receipt.grand_total)} · Paid: ৳{str(receipt.amount_paid)} · Change: ৳{str(receipt.change_amount)}</p>{Array.isArray(receipt.payments)&&receipt.payments.map((p:InventoryRow,index:number)=><p key={index} className="text-sm">{str(p.payment_method).replaceAll("_"," ")}: ৳{str(p.amount)} {str(p.payment_reference)}</p>)}{Array.isArray(receipt.returns)&&receipt.returns.map((r:InventoryRow)=><p key={str(r.id)} className="text-sm">Return {str(r.return_number)} · Refund ৳{str(r.refund_amount)} · {str(r.settlement_method).replaceAll("_"," ")}</p>)}<button type="button" className="text-sm text-emerald-700" onClick={()=>setReturnOpen(value=>!value)}>{returnOpen?"Close return":"Return items"}</button>{returnOpen&&<SaleReturnForm key={str(receipt.id)} sale={receipt} onPosted={()=>void showSale(str(receipt.id))}/>}</section>}
+    {receipt&&<section className="space-y-3 rounded-xl border bg-white p-5"><h2 className="font-semibold">Customer balance</h2><p className="text-sm">Customer: {str(receipt.customer_name)||"Walk-in"} · Remaining due: ৳{str(receipt.due_amount)}</p>{Array.isArray(receipt.due_payments)&&receipt.due_payments.map((p:InventoryRow,index:number)=><p key={index} className="text-sm">Collected ৳{str(p.amount)} by {str(p.payment_method).replaceAll("_"," ")} · {str(p.received_at)}</p>)}{Array.isArray(receipt.returns)&&receipt.returns.filter((r:InventoryRow)=>Number(r.due_reduction)>0).map((r:InventoryRow)=><p key={str(r.id)} className="text-sm">Return {str(r.return_number)} reduced the due by ৳{str(r.due_reduction)}.</p>)}{Number(receipt.due_amount)>0&&<DuePaymentForm key={str(receipt.id)} saleId={str(receipt.id)} onSaved={()=>void showSale(str(receipt.id))}/>}</section>}
+    <section id="dues" className="scroll-mt-5 space-y-3 rounded-xl border bg-white p-5"><h2 className="font-semibold">Outstanding invoices</h2>{dues.length?dues.map(d=><button type="button" key={str(d.id)} className="flex w-full justify-between border-b py-2 text-left text-sm" onClick={()=>void showSale(str(d.id))}><span>{str(d.customer_name)} {str(d.phone)} · {str(d.invoice_number)}</span><span>৳{str(d.due)} due</span></button>):<p className="text-sm text-slate-500">No outstanding invoices.</p>}<p className="text-xs text-slate-500">Showing up to 100 oldest invoices.</p></section>
+    <section id="invoices" className="scroll-mt-5 space-y-3 rounded-xl border bg-white p-5"><h2 className="font-semibold">Sales history</h2><Input value={salesSearch} onChange={e=>{setSalesSearch(e.target.value);setPage(1);}} placeholder="Search invoice or customer"/>{sales.length?sales.map(s=><button type="button" onClick={()=>void showSale(str(s.id))} key={str(s.id)} className="flex w-full justify-between border-b py-2 text-left text-sm hover:bg-slate-50"><span>{str(s.invoice_number)} · {str(s.status)}</span><span>৳{str(s.grand_total)}</span></button>):<p className="text-sm text-slate-500">No sales found.</p>}<div className="flex gap-3 text-sm"><button type="button" disabled={page===1} onClick={()=>setPage(p=>p-1)}>Previous</button><span>Page {page}</span><button type="button" disabled={!hasNext} onClick={()=>setPage(p=>p+1)}>Next</button></div></section>
+    <section id="reports" className="scroll-mt-5 space-y-3 rounded-xl border bg-white p-5"><h2 className="font-semibold">Sales summary</h2><p className="text-sm text-slate-600">Posted sales and refunds by their transaction date in Bangladesh time. Payment amounts are received amounts, before cash change.</p><div className="flex flex-wrap items-end gap-2"><label className="text-sm">From<Input type="date" value={from} onChange={e=>setFrom(e.target.value)}/></label><label className="text-sm">To<Input type="date" value={to} onChange={e=>setTo(e.target.value)}/></label><button type="button" disabled={!from||!to} onClick={()=>void loadReport()} className="rounded-md bg-emerald-700 px-4 py-2 text-sm text-white">Show summary</button></div>{report&&<div className="space-y-1 text-sm"><p>Sales: {str(report.sale_count)} · Sales after discounts: ৳{str(report.gross_sales)} · Cash change: ৳{str(report.change_given)}</p><p>Returns: {str(report.return_count)} · Cash refunds: ৳{str(report.refunds)}</p>{Array.isArray(report.payments)&&report.payments.map((p:InventoryRow)=><p key={str(p.payment_method)}>{str(p.payment_method).replaceAll("_"," ")}: ৳{str(p.received)} received</p>)}</div>}</section>
+    {report&&Array.isArray(report.due_collections)&&report.due_collections.length>0&&<section className="rounded-xl border bg-white p-5 text-sm"><h2 className="font-semibold">Due payments collected in this period</h2>{report.due_collections.map((p:InventoryRow)=><p key={str(p.payment_method)}>{str(p.payment_method).replaceAll("_"," ")}: ৳{str(p.received)}</p>)}</section>}
+    <CustomerDirectory/>
+  </main>;
+}

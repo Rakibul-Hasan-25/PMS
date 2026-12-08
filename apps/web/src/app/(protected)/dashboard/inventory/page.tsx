@@ -609,6 +609,11 @@ export default function InventoryPage() {
     };
   }, []);
   function switchSection(id: string) {
+    if (id === sectionId) return;
+    requestId.current++;
+    setRows([]);
+    setPagination(undefined);
+    setBusy(true);
     setSectionId(id);
     setPage(1);
     setSearch("");
@@ -706,15 +711,16 @@ export default function InventoryPage() {
             <CardDescription>Choose an operation</CardDescription>
           </CardHeader>
           <CardContent className="grid grid-cols-2 gap-1 px-2 sm:grid-cols-3 lg:block lg:space-y-1">
-            {sections.map((s) => {
+            {sections.filter((s) => s.id !== "archived-locations").map((s) => {
               const Icon = s.icon;
+              const active = sectionId === s.id || (s.id === "locations" && sectionId === "archived-locations");
               return (
                 <button
                   type="button"
                   key={s.id}
-                  aria-current={sectionId === s.id ? "page" : undefined}
+                  aria-current={active ? "page" : undefined}
                   onClick={() => switchSection(s.id)}
-                  className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition-colors ${sectionId === s.id ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground"}`}
+                  className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition-colors ${active ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground"}`}
                 >
                   <Icon className="size-4 shrink-0" />
                   <span className="truncate">{s.label}</span>
@@ -732,6 +738,12 @@ export default function InventoryPage() {
                   {section.description}
                 </CardDescription>
               </div>
+              {(sectionId === "locations" || sectionId === "archived-locations") && (
+                <div className="flex flex-wrap gap-2" aria-label="Location views">
+                  <Button type="button" variant={sectionId === "locations" ? "default" : "outline"} aria-pressed={sectionId === "locations"} onClick={() => switchSection("locations")}>Locations</Button>
+                  <Button type="button" variant={sectionId === "archived-locations" ? "default" : "outline"} aria-pressed={sectionId === "archived-locations"} onClick={() => switchSection("archived-locations")}><Archive className="size-4" /> Archived locations</Button>
+                </div>
+              )}
               <div className="flex flex-wrap gap-2">
                 {section.searchable && (
                   <label className="relative">
@@ -806,7 +818,7 @@ export default function InventoryPage() {
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[720px] text-left text-sm">
+                <table className="w-full min-w-180 text-left text-sm">
                   <thead className="bg-muted/50 text-xs text-muted-foreground">
                     <tr>
                       <th className="px-4 py-3 font-medium">Record</th>

@@ -43,6 +43,9 @@ async function run<T>(
         "Classify recoverable tax before receiving this purchase.",
         400,
       ],
+      PURCHASE_SELLING_PRICE_REQUIRED: ["Enter a selling price greater than zero for every purchase item before receiving.", 400],
+      PURCHASE_SELLING_PRICE_TOO_SMALL: ["The selling price is too small for this unit conversion.", 400],
+      PURCHASE_SELLING_PRICE_CONFLICT: ["Items for the same variant have different prices per base unit. Use a consistent selling price before receiving.", 400],
 
       SUPPLIER_INVALID_STATUS: [
         "Invalid supplier status.",
@@ -63,6 +66,7 @@ async function run<T>(
         "Purchase not found.",
         404,
       ],
+      PURCHASE_ITEM_NOT_FOUND: ["Purchase item not found.", 404],
 
       PURCHASE_INVALID_STATUS: [
         "This action is not allowed in the current purchase status.",
@@ -299,6 +303,8 @@ export const receive = (
       user,
     ),
   );
+
+export const updateDraftSellingPrice=(id:string,itemId:string,price:string,user:string)=>run(()=>repo.updateDraftSellingPrice(id,itemId,price,user));
 
 export const cancel = (
   id: string,

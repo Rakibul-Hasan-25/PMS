@@ -3,8 +3,9 @@
 import { useEffect, useId, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { inventoryGet, inventoryPaths, type InventoryRow } from "@/lib/inventory/api";
-import { getProductById, getProducts } from "@/lib/products/api";
-import type { Product, ProductVariant } from "@/lib/products/types";
+import { getProductById } from "@/lib/products/api";
+import type { ProductVariant } from "@/lib/products/types";
+import { InventoryProductPicker } from "@/components/inventory/inventory-product-picker";
 
 type Props = {
   sectionId: string;
@@ -23,33 +24,12 @@ export function InventoryFilters({ sectionId, filters, onChange }: Props) {
   const prefix = useId();
   const needsProduct = PRODUCT_SECTIONS.has(sectionId);
   const needsLocation = LOCATION_SECTIONS.has(sectionId);
-  const [products, setProducts] = useState<Product[]>([]);
   const [locations, setLocations] = useState<InventoryRow[]>([]);
   const [selectedProduct, setSelectedProduct] = useState("");
   const [variants, setVariants] = useState<ProductVariant[]>([]);
-  const [productSearch, setProductSearch] = useState("");
-  const [loadingProducts, setLoadingProducts] = useState(false);
   const [loadingVariants, setLoadingVariants] = useState(false);
   const [productError, setProductError] = useState("");
   const [locationError, setLocationError] = useState("");
-
-  useEffect(() => {
-    if (!needsProduct) return;
-    let active = true;
-    const timer = window.setTimeout(async () => {
-      setLoadingProducts(true);
-      setProductError("");
-      try {
-        const response = await getProducts({ search: productSearch.trim(), status: "active", page: 1, limit: 100 });
-        if (active) setProducts(response.data);
-      } catch {
-        if (active) { setProducts([]); setProductError("Products could not be loaded. Check your connection and product access."); }
-      } finally {
-        if (active) setLoadingProducts(false);
-      }
-    }, 250);
-    return () => { active = false; window.clearTimeout(timer); };
-  }, [needsProduct, productSearch]);
 
   useEffect(() => {
     if (!needsLocation) return;
@@ -102,17 +82,7 @@ export function InventoryFilters({ sectionId, filters, onChange }: Props) {
   return (
     <div className="flex flex-wrap items-end gap-3">
       {needsProduct && <>
-        <div className="w-44">
-          <label htmlFor={`${prefix}-product-search`} className="mb-1 block text-xs font-medium text-muted-foreground">Find product</label>
-          <Input id={`${prefix}-product-search`} value={productSearch} onChange={event => setProductSearch(event.target.value)} placeholder="Name or SKU" />
-        </div>
-        <div className="w-48">
-          <label htmlFor={`${prefix}-product`} className="mb-1 block text-xs font-medium text-muted-foreground">Product</label>
-          <select id={`${prefix}-product`} className={selectClass()} value={selectedProduct} onChange={event => chooseProduct(event.target.value)}>
-            <option value="">{loadingProducts ? "Loading products…" : "Choose product"}</option>
-            {products.map(product => <option key={product.id} value={product.id}>{product.name}</option>)}
-          </select>
-        </div>
+        <div className="w-64 max-w-full"><InventoryProductPicker value={selectedProduct} onChange={chooseProduct} optional /></div>
         <div className="w-48">
           <label htmlFor={`${prefix}-variant`} className="mb-1 block text-xs font-medium text-muted-foreground">Variant{sectionId === "fefo" ? " (required)" : ""}</label>
           <select id={`${prefix}-variant`} className={selectClass()} value={filters.product_variant_id ?? ""} disabled={!selectedProduct || loadingVariants} onChange={event => change("product_variant_id", event.target.value)}>

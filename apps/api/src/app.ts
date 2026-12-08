@@ -38,6 +38,7 @@ import inventoryAdjustmentRoutes from "./routes/inventory-adjustment.routes.js";
 import stockTransferRoutes from "./routes/stock-transfer.routes.js";
 import stockCountRoutes from "./routes/stock-count.routes.js";
 import inventoryReorderRoutes from "./routes/inventory-reorder.routes.js";
+import salesRoutes from "./routes/sales.routes.js";
 const app = express();
 
 // --------------------------------------------------
@@ -129,6 +130,7 @@ app.use("/api/medicine-categories", medicineCategoryRoutes);
 // --------------------------------------------------
 
 app.use("/api/medicines", medicineRoutes);
+app.use("/api/sales", salesRoutes);
 
 // --------------------------------------------------
 // AUDIT LOG ROUTES

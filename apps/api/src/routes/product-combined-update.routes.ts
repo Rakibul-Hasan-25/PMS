@@ -8,13 +8,15 @@ import { validateValue } from "../services/product-variant-attribute-value.servi
 import { updatedGeneralSku } from "../utils/sku.js";
 import { createAuditLog } from "../services/audit-log.service.js";
 import { checkPermission } from "../services/rbac.service.js";
+import { setBaseSellingPrice } from "../services/product-selling-price.service.js";
 import type { PoolClient } from "pg";
 
 const uuid=z.string().uuid();
 const unit=z.object({unit_id:uuid,conversion_factor:z.number().finite().positive().max(999999999999).refine(n=>Number(n.toFixed(8))===n),is_purchase_unit:z.boolean(),is_sale_unit:z.boolean()}).strict().refine(v=>v.is_purchase_unit||v.is_sale_unit);
 const attribute=z.object({id:uuid,value:z.string().trim().min(1).max(500),use_in_name:z.boolean()}).strict();
 const medicine=z.object({generic_name_id:uuid.nullable(),strength_id:uuid,dosage_form_id:uuid,manufacturer_id:uuid.nullable(),category_id:uuid.nullable()}).strict();
-const schema=z.object({product:z.object({name:z.string().trim().min(1).max(200),category_id:uuid,brand_id:uuid.nullable(),description:z.string().trim().max(1000).nullable()}).strict(),variants:z.array(z.object({id:uuid,base_unit_id:uuid.optional(),original_base_unit_id:uuid.nullable().optional(),original_unit_ids:z.array(uuid),units:z.array(unit),original_attribute_ids:z.array(uuid),attributes:z.array(attribute),update_name:z.boolean(),medicine:medicine.optional()}).strict()).max(100)}).strict();
+const sellingPrice=z.string().regex(/^(?:0|[1-9]\d{0,27})(?:\.\d{1,12})?$/).refine(value=>/[1-9]/.test(value));
+const schema=z.object({product:z.object({name:z.string().trim().min(1).max(200),category_id:uuid,brand_id:uuid.nullable(),description:z.string().trim().max(1000).nullable()}).strict(),variants:z.array(z.object({id:uuid,base_unit_id:uuid.optional(),original_base_unit_id:uuid.nullable().optional(),selling_price_per_base_unit:sellingPrice.nullable().optional(),original_unit_ids:z.array(uuid),units:z.array(unit),original_attribute_ids:z.array(uuid),attributes:z.array(attribute),update_name:z.boolean(),medicine:medicine.optional()}).strict()).max(100)}).strict();
 const router=Router();
 router.put("/:id/complete",authenticate,requirePermission("product.update"),async(req,res)=>{
   const id=uuid.safeParse(req.params.id);const parsed=schema.safeParse(req.body);
@@ -52,7 +54,14 @@ export async function applyCombinedProductUpdate(client:PoolClient, productId:st
           const valid=await client.query("SELECT id FROM units WHERE id=$1 AND is_active AND deleted_at IS NULL FOR SHARE",[baseUnitId]);if(!valid.rowCount)throw Error("The selected base unit is inactive or unavailable.");
           await client.query(`INSERT INTO product_variant_units(product_variant_id,unit_id,conversion_factor,is_purchase_unit,is_sale_unit) VALUES($1,$2,1,$3,$4) ON CONFLICT(product_variant_id,unit_id) DO UPDATE SET conversion_factor=1,is_purchase_unit=EXCLUDED.is_purchase_unit,is_sale_unit=EXCLUDED.is_sale_unit,updated_at=NOW()`,[change.id,baseUnitId,newBase.is_purchase_unit,newBase.is_sale_unit]);
           await client.query("UPDATE product_variants SET base_unit_id=$2,updated_at=NOW() WHERE id=$1",[change.id,baseUnitId]);
+          const oldPrice=await client.query("DELETE FROM product_variant_selling_prices WHERE product_variant_id=$1 RETURNING base_unit_id,price_per_base_unit::text",[change.id]);
+          if(oldPrice.rowCount)await createAuditLog(client,{tableName:"product_variant_selling_prices",recordId:change.id,action:"DELETE",performedBy:userId,oldValues:oldPrice.rows[0],newValues:{reason:"Base unit changed"}});
           await createAuditLog(client,{tableName:"product_variants",recordId:change.id,action:"UPDATE",performedBy:userId,oldValues:{base_unit_id:variant.base_unit_id},newValues:{base_unit_id:baseUnitId}});
+        }
+        if(change.selling_price_per_base_unit!==undefined){
+          if(!baseUnitId)throw Error("Choose a base unit before setting a selling price.");
+          if(change.selling_price_per_base_unit===null){const previousPrice=await client.query("DELETE FROM product_variant_selling_prices WHERE product_variant_id=$1 RETURNING base_unit_id,price_per_base_unit::text",[change.id]);if(previousPrice.rowCount)await createAuditLog(client,{tableName:"product_variant_selling_prices",recordId:change.id,action:"DELETE",performedBy:userId,oldValues:previousPrice.rows[0]});}
+          else await setBaseSellingPrice(client,change.id,baseUnitId,change.selling_price_per_base_unit,userId,"manual");
         }
         if(oldAttrs.rows.some(a=>a.is_required&&!attrIds.includes(a.attribute_definition_id)))throw Error("A required attribute cannot be removed.");
         const definitions=await client.query<{id:string;data_type:"TEXT"|"NUMBER"|"BOOLEAN"|"DATE";unit_label:string|null}>(`SELECT d.id,d.data_type,d.unit_label FROM product_attribute_definitions d JOIN products p ON p.id=$1 WHERE d.id=ANY($2::uuid[]) AND (d.deleted_at IS NULL OR EXISTS (SELECT 1 FROM product_variant_attribute_values existing WHERE existing.product_variant_id=$3 AND existing.attribute_definition_id=d.id)) AND (d.category_id IS NULL OR d.category_id=p.category_id)`,[productId,attrIds,change.id]);

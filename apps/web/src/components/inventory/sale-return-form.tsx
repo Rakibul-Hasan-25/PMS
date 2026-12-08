@@ -1,0 +1,27 @@
+"use client";
+import {useState} from "react";
+import {Button} from "@/components/ui/button";
+import {Input} from "@/components/ui/input";
+import {inventoryMutate,type InventoryRow} from "@/lib/inventory/api";
+import {getApiErrorMessage} from "@/lib/api/handle-api-error";
+
+const text=(v:unknown)=>v==null?"":String(v);
+export function SaleReturnForm({sale,onPosted}:{sale:InventoryRow;onPosted:()=>void}){
+  const [quantities,setQuantities]=useState<Record<string,string>>({});
+  const [dispositions,setDispositions]=useState<Record<string,string>>({});
+  const [reason,setReason]=useState("");const [method,setMethod]=useState("CASH_REFUND");
+  const [error,setError]=useState("");const [saving,setSaving]=useState(false);const [key,setKey]=useState(()=>crypto.randomUUID());
+  const items=Array.isArray(sale.items)?sale.items as InventoryRow[]:[];
+  const updateQuantity=(id:string,value:string)=>{setQuantities(current=>({...current,[id]:value}));setKey(crypto.randomUUID());};
+  async function submit(){
+    if(Object.values(quantities).some(value=>value!==""&&(!/^(?:0|[1-9]\d{0,11})(?:\.\d{1,8})?$/.test(value)))){setError("Enter valid, non-negative quantities with up to eight decimal places.");return;}
+    const selected=items.flatMap(item=>{const allocations=Array.isArray(item.allocations)?item.allocations as InventoryRow[]:[];const chosen=allocations.filter(a=>Number(quantities[text(a.id)])>0).map(a=>({allocation_id:text(a.id),base_quantity:quantities[text(a.id)]}));return chosen.length?[{sale_item_id:text(item.id),disposition:dispositions[text(item.id)]??"RESTOCK",allocations:chosen}]:[];});
+    if(!selected.length||!reason.trim()){setError("Enter at least one returned quantity and a reason.");return;}
+    for(const item of items){const allocations=Array.isArray(item.allocations)?item.allocations as InventoryRow[]:[];if(allocations.some(a=>Number(quantities[text(a.id)]||0)>Number(a.remaining_quantity))){setError("A return quantity is greater than the remaining quantity for its batch.");return;}}
+    setSaving(true);setError("");try{await inventoryMutate(`/api/sales/${encodeURIComponent(text(sale.id))}/returns`,"POST",{idempotency_key:key,reason:reason.trim(),settlement_method:method,items:selected});setQuantities({});setDispositions({});setReason("");setKey(crypto.randomUUID());onPosted();}catch(e){setError(getApiErrorMessage(e));}finally{setSaving(false);}
+  }
+  return <div className="space-y-4 border-t pt-5"><div><h3 className="text-lg font-semibold">Return items</h3><p className="mt-1 text-sm text-slate-600">Choose the original batch and enter the quantity physically returned. Quantities use the product’s base unit.</p></div>
+    {items.map(item=>{const allocations=Array.isArray(item.allocations)?item.allocations as InventoryRow[]:[];return <div key={text(item.id)} className="space-y-3 rounded-xl border bg-slate-50 p-4"><p className="font-medium">{text(item.product_name)} {text(item.variant_name)}</p>{allocations.length===0&&<p className="text-sm text-slate-500">Batch or stock allocation is unavailable for this older invoice.</p>}{allocations.map(a=>{const id=text(a.id),remaining=text(a.remaining_quantity);return <div key={id} className="rounded-lg border bg-white p-3"><p className="text-sm font-medium">{text(a.batch_number)?`Batch ${text(a.batch_number)}`:"Unbatched stock"}{a.expiry_date?` · Expires ${text(a.expiry_date).slice(0,10)}`:""}</p><p className="mt-1 text-xs text-slate-600">Available to return: {remaining} {text(item.base_unit_name)}</p><div className="mt-2 flex items-end gap-2"><label className="flex-1 text-sm">Return quantity<Input className="mt-1" type="number" min="0" step="any" max={remaining} disabled={Number(remaining)<=0||saving} value={quantities[id]??""} onChange={e=>updateQuantity(id,e.target.value)} /></label><button type="button" disabled={Number(remaining)<=0||saving} onClick={()=>updateQuantity(id,remaining)} className="h-10 rounded-md border px-3 text-sm disabled:opacity-50">Return all</button></div></div>;})}{allocations.length>0&&<label className="block text-sm">Condition<select className="mt-1 block w-full rounded-md border bg-white p-2" value={dispositions[text(item.id)]??"RESTOCK"} onChange={e=>{setDispositions(current=>({...current,[text(item.id)]:e.target.value}));setKey(crypto.randomUUID());}}><option value="RESTOCK">Sellable — return to stock</option><option value="DAMAGED">Damaged — do not restock</option></select></label>}</div>;})}
+    <div className="rounded-lg bg-blue-50 p-3 text-sm text-blue-900">The original invoice discount is included in the return value. For unpaid invoices, the balance is reduced first and any remainder is refunded in cash. The final amounts appear after posting.</div>
+    <label className="block text-sm font-medium">Reason for return *<Input className="mt-1" value={reason} onChange={e=>{setReason(e.target.value);setKey(crypto.randomUUID());}} placeholder="For example, unopened item" /></label><label className="block text-sm font-medium">Settlement<select className="mt-1 block w-full rounded-md border bg-white p-2" value={method} onChange={e=>{setMethod(e.target.value);setKey(crypto.randomUUID());}}><option value="CASH_REFUND">Reduce due, then refund in cash</option><option value="NO_REFUND">No refund or due reduction</option></select></label>{error&&<p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}<Button disabled={saving} onClick={()=>void submit()}>{saving?"Posting return…":"Post return"}</Button></div>;
+}

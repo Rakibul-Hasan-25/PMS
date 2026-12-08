@@ -116,6 +116,8 @@ export const purchaseSchema = z
 
             unit_cost: decimal4,
 
+            selling_price: decimal4.refine(value=>/[1-9]/.test(value), "Selling price must be greater than zero."),
+
             discount_amount: decimal4.default("0"),
 
             tax_amount: decimal4.default("0"),
@@ -163,6 +165,9 @@ export const purchaseSchema = z
 export const purchaseIdSchema = z.object({
   id: uuid,
 });
+
+export const purchaseItemIdSchema = z.object({id:uuid,itemId:uuid});
+export const purchaseSellingPriceSchema = z.object({selling_price:decimal4.refine(value=>/[1-9]/.test(value),"Selling price must be greater than zero.")}).strict();
 
 // ======================================================
 // PAYMENT VALIDATION
